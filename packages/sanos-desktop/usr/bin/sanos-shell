@@ -638,15 +638,21 @@ class SanOSShell:
         sep.set_margin_bottom(10)
         center.pack_start(sep, False, False, 2)
 
-        for app_id in self.cfg.get("pinned_apps", []):
+        self._dock_entries = []
+        for idx, app_id in enumerate(self.cfg.get("pinned_apps", [])):
             app = self.apps_by_id.get(app_id)
             if not app:
                 continue
             b = Gtk.Button()
             b.set_tooltip_text(app["name"])
             b.get_style_context().add_class("flat")
-            b.add(make_icon(app["icon"], 24))
-            b.connect("clicked", lambda _, a=app: self._launch_tracked(a))
+            b.get_style_context().add_class("sanos-dock-item")
+            icon_img = make_icon(app["icon"], 24)
+            b.add(icon_img)
+            self._dock_entries.append((b, icon_img, app["icon"]))
+            b.connect("enter-notify-event", lambda _w, _e, i=idx: self._magnify_dock(i))
+            b.connect("leave-notify-event", lambda _w, _e: self._magnify_dock(-1))
+            b.connect("clicked", lambda btn, a=app: self._bounce_and_launch(btn, a))
             center.pack_start(b, False, False, 0)
 
         if self.cfg.get("taskbar_align", "center") == "center":
@@ -715,6 +721,72 @@ class SanOSShell:
         self.active_app_ids.add(app["id"])
         self.close_popups()
         launch_app(app["exec"])
+
+    def _magnify_dock(self, active_idx: int):
+        """macOS-inspired parabolic hover magnification on taskbar dock icons."""
+        if not self.cfg.get("dock_magnification", True) or self.cfg.get("reduced_effects", False):
+            return False
+        for i, (btn, img, _name) in enumerate(getattr(self, "_dock_entries", [])):
+            if active_idx < 0:
+                size, lift = 24, 0
+            else:
+                dist = abs(i - active_idx)
+                if dist == 0:
+                    size, lift = 34, 8
+                elif dist == 1:
+                    size, lift = 29, 4
+                elif dist == 2:
+                    size, lift = 26, 2
+                else:
+                    size, lift = 24, 0
+            img.set_pixel_size(size)
+            btn.set_margin_bottom(lift)
+        return False
+
+    def _bounce_and_launch(self, btn: Gtk.Button, app: dict):
+        """Subtle macOS-style spring bounce before launching an app."""
+        if not self.cfg.get("macos_animations", True) or self.cfg.get("reduced_effects", False):
+            self._launch_tracked(app)
+            return
+        ctx = btn.get_style_context()
+        ctx.add_class("bouncing")
+        steps = [10, 4, 14, 0]
+        state = {"i": 0}
+
+        def _tick():
+            i = state["i"]
+            if i < len(steps):
+                btn.set_margin_bottom(steps[i])
+                state["i"] += 1
+                return True
+            ctx.remove_class("bouncing")
+            self._launch_tracked(app)
+            return False
+
+        GLib.timeout_add(45, _tick)
+
+    def _animate_popup_in(self, win: Gtk.Window):
+        """Smooth macOS-style ease-out fade reveal for popups."""
+        if not self.cfg.get("macos_animations", True) or self.cfg.get("reduced_effects", False):
+            win.show_all()
+            return
+        win.set_opacity(0.0)
+        win.show_all()
+        frame = {"n": 0}
+        total = 8
+
+        def _step():
+            frame["n"] += 1
+            t = frame["n"] / total
+            # Cubic ease-out curve matching macOS sheet/popover feel
+            eased = 1.0 - (1.0 - t) ** 3
+            try:
+                win.set_opacity(min(1.0, eased))
+            except Exception:
+                return False
+            return frame["n"] < total
+
+        GLib.timeout_add(16, _step)
 
     def _update_clock(self) -> bool:
         now = datetime.datetime.now()
@@ -983,7 +1055,7 @@ class SanOSShell:
         footer.pack_end(settings_btn, False, False, 0)
         panel.pack_start(footer, False, False, 0)
 
-        win.show_all()
+        self._animate_popup_in(win)
         if focus_search:
             search.grab_focus()
         self.start_win = win
@@ -1129,7 +1201,7 @@ class SanOSShell:
         foot.pack_end(sbtn, False, False, 0)
         box.pack_end(foot, False, False, 0)
 
-        win.show_all()
+        self._animate_popup_in(win)
         self.quick_win = win
 
     # ---------- NOTIFICATION CENTER + CALENDAR ----------
@@ -1226,7 +1298,7 @@ class SanOSShell:
             bl.set_line_wrap(True)
             card.pack_start(bl, False, False, 0)
         win.add(card)
-        win.show_all()
+        self._animate_popup_in(win)
         self.toast_win = win
 
         def _dismiss():

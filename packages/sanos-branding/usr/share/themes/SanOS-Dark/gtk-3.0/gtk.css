@@ -187,3 +187,26 @@ scrollbar slider:hover {
 .sanos-start-panel.opaque {
     background-color: #141c2c;
 }
+
+/* macOS-inspired smooth spring transitions & dock hover lift */
+.sanos-dock-item {
+    border-radius: 10px;
+    padding: 4px 6px;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                margin-bottom 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sanos-dock-item:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.sanos-dock-item.bouncing {
+    background-color: rgba(59, 130, 246, 0.28);
+}
+
+.sanos-start-panel, popover, menu {
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.44);
+}
+

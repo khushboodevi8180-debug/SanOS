@@ -19,6 +19,8 @@ DEFAULTS = {
     "performance_mode": "balanced",  # "power-saver" | "balanced" | "performance"
     "reduced_effects": False,
     "animations": True,
+    "macos_animations": True,
+    "dock_magnification": True,
     "transparency": True,
     "taskbar_height": 48,
     "taskbar_align": "center",  # "center" | "left"

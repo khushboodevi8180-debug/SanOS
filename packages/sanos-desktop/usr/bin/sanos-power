@@ -15,6 +15,8 @@ MODES = {
         "label": "Power Saver",
         "description": "Reduced animations, opaque surfaces, minimal background activity.",
         "animations": False,
+        "macos_animations": False,
+        "dock_magnification": False,
         "transparency": False,
         "reduced_effects": True,
         "ppd": "power-saver",
@@ -23,6 +25,8 @@ MODES = {
         "label": "Balanced",
         "description": "Default smooth SanOS experience with low memory footprint.",
         "animations": True,
+        "macos_animations": True,
+        "dock_magnification": True,
         "transparency": True,
         "reduced_effects": False,
         "ppd": "balanced",
@@ -31,6 +35,8 @@ MODES = {
         "label": "Performance",
         "description": "Full responsiveness and snappy visual transitions.",
         "animations": True,
+        "macos_animations": True,
+        "dock_magnification": True,
         "transparency": True,
         "reduced_effects": False,
         "ppd": "performance",
@@ -46,6 +52,8 @@ def set_mode(mode: str) -> int:
     cfg = load_config()
     cfg["performance_mode"] = mode
     cfg["animations"] = meta["animations"]
+    cfg["macos_animations"] = meta["macos_animations"]
+    cfg["dock_magnification"] = meta["dock_magnification"]
     cfg["transparency"] = meta["transparency"]
     cfg["reduced_effects"] = meta["reduced_effects"]
     save_config(cfg)
