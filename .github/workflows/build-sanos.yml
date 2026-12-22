@@ -1,0 +1,101 @@
+name: Build & Release SanOS ISO
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout SanOS
+        uses: actions/checkout@v4
+
+      - name: Install FOSS build toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap debian-archive-keyring squashfs-tools xorriso \
+            grub-pc-bin grub-efi-amd64-bin grub-common mtools dosfstools \
+            parted dpkg-dev fakeroot python3-pil python3-cairo librsvg2-bin \
+            rsync xz-utils zstd cpio ca-certificates gcc-mingw-w64-x86-64
+
+      - name: Install Rust toolchain and Windows target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Generate SanOS branding assets
+        run: |
+          /usr/bin/python3 scripts/generate-assets.py
+          for svg in packages/sanos-branding/usr/share/icons/hicolor/scalable/apps/*.svg; do
+            base=$(basename "$svg" .svg)
+            rsvg-convert -w 256 -h 256 "$svg" -o "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/${base}.png"
+            rsvg-convert -w 48 -h 48 "$svg" -o "packages/sanos-branding/usr/share/icons/hicolor/48x48/apps/${base}.png"
+          done
+          cp packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-logo.png packages/sanos-branding/usr/share/plymouth/themes/sanos/logo.png
+          cp packages/sanos-branding/usr/share/icons/hicolor/48x48/apps/sanos-logo.png packages/sanos-branding/usr/share/grub/themes/sanos/logo.png
+
+      - name: Build & test Rust file manager engine (sanos-files-rs)
+        run: |
+          cargo test --manifest-path crates/sanos-files-rs/Cargo.toml
+          cargo build --release --manifest-path crates/sanos-files-rs/Cargo.toml
+          cp crates/sanos-files-rs/target/release/sanos-files-rs packages/sanos-files/usr/bin/sanos-files-rs
+          chmod 0755 packages/sanos-files/usr/bin/sanos-files-rs
+
+      - name: Build & test native Windows installer (SanOS-Setup.exe)
+        run: |
+          mkdir -p output
+          cargo test --manifest-path windows/sanos-setup/Cargo.toml
+          cargo build --release --target x86_64-pc-windows-gnu --manifest-path windows/sanos-setup/Cargo.toml
+          cp windows/sanos-setup/target/x86_64-pc-windows-gnu/release/SanOS-Setup.exe output/SanOS-Setup.exe
+
+      - name: Run automated tests & security audit
+        run: |
+          python3 scripts/test-apps.py
+          bash scripts/test-security.sh
+
+      - name: Bootstrap Debian 13 (Trixie) base chroot
+        run: |
+          mkdir -p build/work
+          sudo debootstrap --arch=amd64 --variant=minbase --components=main \
+            --include=ca-certificates,apt-transport-https,systemd-sysv,dbus \
+            trixie build/work/chroot https://deb.debian.org/debian
+          sudo touch build/work/chroot/.debootstrapped
+          cat <<'EOF' | sudo tee build/work/chroot/etc/apt/sources.list >/dev/null
+          deb https://deb.debian.org/debian trixie main
+          deb https://deb.debian.org/debian trixie-updates main
+          deb https://security.debian.org/debian-security trixie-security main
+          EOF
+          printf '#!/bin/sh\nexit 101\n' | sudo tee build/work/chroot/usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x build/work/chroot/usr/sbin/policy-rc.d
+          sudo cp -L /etc/resolv.conf build/work/chroot/etc/resolv.conf
+          sudo mount -t proc proc build/work/chroot/proc
+          sudo mount -t sysfs sysfs build/work/chroot/sys
+          sudo mount --bind /dev build/work/chroot/dev
+          sudo mount --bind /dev/pts build/work/chroot/dev/pts
+          sudo chroot build/work/chroot apt-get update -qq
+          PKGS=$(grep -vE '^\s*(#|$)' build/packages.list)
+          sudo chroot build/work/chroot env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PKGS
+
+      - name: Build hybrid BIOS + UEFI bootable SanOS ISO
+        run: |
+          chmod +x build/build-debs.sh build/build-iso.sh
+          ./build/build-iso.sh
+          (cd output && sha256sum SanOS-1.0-amd64.iso SanOS-Setup.exe > SHA256SUMS)
+
+      - name: Publish GitHub Release with ISO & Windows Setup
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "SanOS ${{ github.ref_name }} (Aurora) — Bootable ISO & Windows Setup"
+          files: |
+            output/SanOS-1.0-amd64.iso
+            output/SanOS-Setup.exe
+            output/SHA256SUMS
+          generate_release_notes: true

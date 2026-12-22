@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SanOS 1.1 — Interactive Desktop Live Preview</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    body { margin: 0; padding: 0; overflow: hidden; }
+
+    /* Original SanOS Bloom Wallpaper Canvas */
+    .wp-dark { background: radial-gradient(circle at 50% 48%, #1d4ed855 0%, #0f172a 52%, #060b16 100%); }
+    .wp-light { background: radial-gradient(circle at 50% 48%, #38bdf844 0%, #dbeafe 52%, #eff6ff 100%); }
+    .wp-aurora { background: radial-gradient(circle at 50% 48%, #14b8a655 0%, #0c2238 50%, #0b0f26 100%); }
+    .wp-minimal { background: linear-gradient(135deg, #10203a 0%, #091223 100%); }
+
+    /* Spring & Genie animations (macOS-inspired) */
+    .anim-on .spring-panel {
+      animation: springPop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      transform-origin: bottom center;
+    }
+    .anim-on .spring-right {
+      animation: springPop 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      transform-origin: bottom right;
+    }
+    .anim-on .win-open {
+      animation: winReveal 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .anim-on .win-genie-min {
+      animation: genieMin 340ms cubic-bezier(0.55, 0, 0.85, 0.35) forwards;
+      transform-origin: bottom center;
+      pointer-events: none;
+    }
+    .anim-on .dock-bounce {
+      animation: dockBounce 560ms cubic-bezier(0.28, 0.84, 0.42, 1);
+    }
+    .anim-on .dock-icon-wrap {
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), margin 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+    }
+
+    @keyframes springPop {
+      0% { opacity: 0; transform: translateY(22px) scale(0.92); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes winReveal {
+      0% { opacity: 0; transform: scale(0.92) translateY(18px); }
+      100% { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes genieMin {
+      0% { opacity: 1; transform: scale(1) translateY(0); }
+      45% { opacity: 0.85; transform: scale(0.55, 0.72) translateY(90px) skewX(-6deg); }
+      100% { opacity: 0; transform: scale(0.08, 0.05) translateY(340px) skewX(-14deg); }
+    }
+    @keyframes dockBounce {
+      0%, 100% { transform: translateY(0) scale(1.25); }
+      28% { transform: translateY(-22px) scale(1.25); }
+      55% { transform: translateY(-4px) scale(1.2); }
+      78% { transform: translateY(-12px) scale(1.22); }
+    }
+    @keyframes bloomPulse {
+      0%, 100% { transform: translate(-50%, -50%) scale(1) rotate(0deg); }
+      50% { transform: translate(-50%, -50%) scale(1.035) rotate(2deg); }
+    }
+    .anim-on .bloom-svg { animation: bloomPulse 14s ease-in-out infinite; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased">
+  <div id="os-root" class="relative w-full h-screen wp-dark anim-on overflow-hidden flex flex-col">
+
+    <!-- Subtle Preview Banner -->
+    <div class="relative z-40 flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-xs border-b border-white/10 backdrop-blur-md bg-black/35 text-slate-100">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span>
+        <span class="font-semibold">SanOS 1.1 Interactive UI Preview</span>
+        <span class="hidden sm:inline text-slate-300">· Hover dock icons for macOS magnification · Click Start, Quick Settings, or desktop apps</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-mode-toggle" onclick="toggleTheme()" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 transition">Dark</button>
+        <button id="btn-anim-toggle" onclick="toggleAnimations()" class="px-2 py-0.5 rounded bg-sky-500/40 hover:bg-sky-500/60 transition">macOS Anim: ON</button>
+        <div class="flex items-center gap-1 ml-1">
+          <button onclick="switchDesk(1)" id="desk-1" class="px-1.5 py-0.5 rounded bg-sky-500 text-white font-semibold">1</button>
+          <button onclick="switchDesk(2)" id="desk-2" class="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20">2</button>
+          <button onclick="switchDesk(3)" id="desk-3" class="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20">3</button>
+          <button onclick="switchDesk(4)" id="desk-4" class="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20">4</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Desktop Area -->
+    <div id="desktop" class="relative flex-1 overflow-hidden">
+      <!-- Original SanOS Bloom SVG Artwork -->
+      <svg class="bloom-svg pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] max-w-[90vw] opacity-90" viewBox="0 0 600 420">
+        <defs>
+          <linearGradient id="p1" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#0284c7" stop-opacity="0.82"/>
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.7"/>
+          </linearGradient>
+          <linearGradient id="p2" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#2563eb" stop-opacity="0.75"/>
+            <stop offset="100%" stop-color="#818cf8" stop-opacity="0.58"/>
+          </linearGradient>
+          <linearGradient id="p3" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#0891b2" stop-opacity="0.68"/>
+            <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.52"/>
+          </linearGradient>
+        </defs>
+        <g transform="translate(300 215)">
+          <path d="M-210 0 C-115 -140 115 -125 210 0 C115 110 -115 135 -210 0Z" fill="url(#p1)" stroke="#fff" stroke-opacity="0.28" stroke-width="1.5"/>
+          <path d="M-190 0 C-100 -120 100 -105 190 0 C100 95 -100 115 -190 0Z" fill="url(#p2)" stroke="#fff" stroke-opacity="0.25" stroke-width="1.5" transform="rotate(42)"/>
+          <path d="M-175 0 C-95 -108 95 -96 175 0 C95 88 -95 104 -175 0Z" fill="url(#p3)" stroke="#fff" stroke-opacity="0.24" stroke-width="1.5" transform="rotate(88)"/>
+          <path d="M-185 0 C-95 -112 95 -100 185 0 C95 92 -95 110 -185 0Z" fill="url(#p2)" stroke="#fff" stroke-opacity="0.22" stroke-width="1.5" transform="rotate(138)"/>
+          <circle r="56" fill="none" stroke="#fff" stroke-opacity="0.25" stroke-width="1.4"/>
+          <circle r="86" fill="none" stroke="#fff" stroke-opacity="0.16" stroke-width="1.2"/>
+        </g>
+      </svg>
+
+      <!-- Desktop Shortcuts -->
+      <div class="relative z-10 p-5 flex flex-col gap-3 w-28">
+        <button onclick="openApp('files')" class="flex flex-col items-center gap-1 p-2 rounded-xl hover:bg-white/15 transition text-white drop-shadow">
+          <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center shadow-lg text-xl">📁</div>
+          <span class="text-xs font-medium">Files</span>
+        </button>
+        <button onclick="openApp('settings')" class="flex flex-col items-center gap-1 p-2 rounded-xl hover:bg-white/15 transition text-white drop-shadow">
+          <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-slate-500 to-slate-700 flex items-center justify-center shadow-lg text-xl">⚙️</div>
+          <span class="text-xs font-medium">Settings</span>
+        </button>
+        <button onclick="openApp('widgets')" class="flex flex-col items-center gap-1 p-2 rounded-xl hover:bg-white/15 transition text-white drop-shadow">
+          <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-400 to-indigo-600 flex items-center justify-center shadow-lg text-xl">📊</div>
+          <span class="text-xs font-medium">Widgets</span>
+        </button>
+        <button onclick="openApp('terminal')" class="flex flex-col items-center gap-1 p-2 rounded-xl hover:bg-white/15 transition text-white drop-shadow">
+          <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center shadow-lg text-xs font-mono font-bold">&gt;_</div>
+          <span class="text-xs font-medium">Terminal</span>
+        </button>
+      </div>
+
+      <!-- Window Container -->
+      <div id="windows-layer" class="absolute inset-0 pointer-events-none z-20"></div>
+
+      <!-- Start Menu Popup -->
+      <div id="start-menu" class="hidden spring-panel absolute bottom-4 left-1/2 -translate-x-1/2 w-[540px] max-w-[94vw] rounded-2xl border border-white/15 backdrop-blur-2xl bg-slate-900/88 text-slate-100 shadow-2xl p-5 z-30">
+        <input id="start-search" oninput="filterStart()" placeholder="Search apps, settings, or try math (e.g. 128*4)..." class="w-full px-3.5 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-sky-400" />
+        <div id="start-math" class="hidden mt-2 px-3 py-2 rounded-xl bg-sky-600/30 border border-sky-400/40 text-sm font-semibold"></div>
+        <div class="mt-4 flex items-center justify-between text-xs text-slate-300">
+          <span class="font-semibold text-white">Pinned</span>
+          <span class="opacity-70">Universal Search Active</span>
+        </div>
+        <div id="start-grid" class="mt-2 grid grid-cols-4 gap-2"></div>
+        <div class="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs">
+          <div class="flex items-center gap-2"><span class="w-7 h-7 rounded-full bg-sky-500/30 flex items-center justify-center">👤</span><span>live · SanOS 1.1</span></div>
+          <div class="flex gap-2">
+            <button onclick="openApp('settings'); toggleStart(false)" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20">Settings</button>
+            <button onclick="openApp('centres'); toggleStart(false)" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20">Centres</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Settings Popup -->
+      <div id="quick-panel" class="hidden spring-right absolute bottom-4 right-3 w-[320px] max-w-[92vw] rounded-2xl border border-white/15 backdrop-blur-2xl bg-slate-900/90 text-slate-100 shadow-2xl p-4 z-30 space-y-3">
+        <div class="text-sm font-semibold">Quick Settings</div>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <button onclick="toggleTheme()" class="p-2.5 rounded-xl bg-sky-600/80 hover:bg-sky-500 font-medium">Light / Dark</button>
+          <button onclick="toggleAnimations()" class="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 font-medium">macOS Anim</button>
+          <button onclick="setPower('power-saver')" class="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 font-medium">Power Saver</button>
+          <button onclick="setPower('performance')" class="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 font-medium">Performance</button>
+        </div>
+        <div class="space-y-1">
+          <div class="flex justify-between text-xs text-slate-300"><span>Volume (PipeWire)</span><span id="vol-readout">72%</span></div>
+          <input type="range" min="0" max="100" value="72" oninput="document.getElementById('vol-readout').textContent=this.value+'%'" class="w-full accent-sky-400" />
+        </div>
+        <div class="flex justify-between items-center text-xs text-slate-300 pt-1 border-t border-white/10">
+          <span id="power-status">Profile: Balanced</span>
+          <span>100% FOSS</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Centered Taskbar with macOS Parabolic Dock Magnification -->
+    <div id="taskbar" class="relative z-40 h-14 px-3 flex items-center justify-between border-t border-white/15 backdrop-blur-2xl bg-slate-950/70 text-white">
+      <div class="flex items-center gap-2 min-w-[72px]">
+        <button onclick="openApp('widgets')" title="Widgets" class="px-2 py-1 rounded-lg hover:bg-white/15 text-xs">📊 <span class="hidden md:inline">Widgets</span></button>
+      </div>
+
+      <div id="dock" onmouseleave="resetDock()" class="flex items-end justify-center gap-1.5 h-12 pb-1">
+        <!-- Populated by JS -->
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button onclick="toggleQuick()" class="px-2 py-1 rounded-lg hover:bg-white/15 text-xs flex items-center gap-1.5">
+          <span>Wi-Fi</span><span>🔊</span>
+        </button>
+        <button onclick="toggleQuick()" class="text-right leading-tight px-2 py-0.5 rounded-lg hover:bg-white/15">
+          <div id="clock-time" class="text-xs font-semibold tabular-nums">--:--</div>
+          <div id="clock-date" class="text-[12px] text-slate-300 tabular-nums">---</div>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const APPS = [
+      { id: 'start', name: 'Start', icon: 'logo', color: 'from-sky-400 to-blue-600' },
+      { id: 'files', name: 'Files (Rust)', icon: '📁', color: 'from-amber-400 to-orange-500' },
+      { id: 'settings', name: 'Settings', icon: '⚙️', color: 'from-slate-500 to-slate-700' },
+      { id: 'store', name: 'App Store', icon: '🛍️', color: 'from-sky-400 to-indigo-600' },
+      { id: 'centres', name: 'Centres', icon: '🛡️', color: 'from-emerald-400 to-teal-600' },
+      { id: 'widgets', name: 'Widgets', icon: '📊', color: 'from-violet-400 to-indigo-600' },
+      { id: 'clipboard', name: 'Clipboard', icon: '📋', color: 'from-cyan-400 to-sky-600' },
+      { id: 'terminal', name: 'Terminal', icon: '>_', color: 'from-slate-800 to-emerald-700' },
+    ];
+
+    let state = { theme: 'dark', anim: true, desk: 1, power: 'Balanced', z: 10, openWins: {} };
+
+    function sanosLogoSvg() {
+      return `<svg viewBox="0 0 64 64" class="w-6 h-6">
+        <path d="M32 6L56 22c2 1 2 5 0 6L36 41c-3 2-5 2-8 0L8 28c-2-1-2-5 0-6Z" fill="#7dd3fc"/>
+        <path d="M32 24L56 38c2 1 2 5 0 6L32 58 8 44c-2-1-2-5 0-6Z" fill="#3b82f6"/>
+        <circle cx="32" cy="32" r="7" fill="#fff"/>
+        <circle cx="32" cy="32" r="3" fill="#4f46e5"/>
+      </svg>`;
+    }
+
+    function renderDock() {
+      const dock = document.getElementById('dock');
+      dock.innerHTML = APPS.map((a, i) => `
+        <button data-idx="${i}" onmouseenter="magnify(${i})" onclick="dockClick('${a.id}', this)" title="${a.name}"
+          class="dock-icon-wrap relative w-10 h-10 rounded-xl bg-gradient-to-br ${a.color} flex items-center justify-center shadow-lg text-white text-base">
+          ${a.icon === 'logo' ? sanosLogoSvg() : (a.icon === '>_ ' ? a.icon : `<span class="${a.icon === '>_' ? 'font-mono text-xs font-bold' : ''}">${a.icon}</span>`)}
+          ${state.openWins[a.id] && !state.openWins[a.id].minimized ? '<span class="absolute -bottom-1 w-1.5 h-1.5 rounded-full bg-sky-300"></span>' : ''}
+        </button>
+      `).join('');
+    }
+
+    function magnify(idx) {
+      if (!state.anim) return;
+      document.querySelectorAll('#dock button').forEach((btn, i) => {
+        const d = Math.abs(i - idx);
+        const scale = d === 0 ? 1.48 : d === 1 ? 1.24 : d === 2 ? 1.09 : 1;
+        const lift = d === 0 ? -12 : d === 1 ? -6 : d === 2 ? -2 : 0;
+        btn.style.transform = `translateY(${lift}px) scale(${scale})`;
+        btn.style.margin = d === 0 ? '0 7px' : d === 1 ? '0 3px' : '0';
+      });
+    }
+
+    function resetDock() {
+      document.querySelectorAll('#dock button').forEach(btn => {
+        btn.style.transform = '';
+        btn.style.margin = '';
+      });
+    }
+
+    function dockClick(id, btn) {
+      if (state.anim && btn) {
+        btn.classList.remove('dock-bounce');
+        void btn.offsetWidth;
+        btn.classList.add('dock-bounce');
+      }
+      if (id === 'start') return toggleStart();
+      openApp(id);
+    }
+
+    function renderStartGrid(filter = '') {
+      const q = filter.trim().toLowerCase();
+      const mathBox = document.getElementById('start-math');
+      if (q && /^[0-9+\-*/().\s]+$/.test(q) && /[+\-*/]/.test(q)) {
+        try {
+          const val = Function(`"use strict"; return (${q})`)();
+          if (Number.isFinite(val)) {
+            mathBox.textContent = `= ${val}`;
+            mathBox.classList.remove('hidden');
+          }
+        } catch { mathBox.classList.add('hidden'); }
+      } else mathBox.classList.add('hidden');
+
+      const list = APPS.filter(a => a.id !== 'start' && a.name.toLowerCase().includes(q));
+      document.getElementById('start-grid').innerHTML = list.map(a => `
+        <button onclick="openApp('${a.id}'); toggleStart(false)" class="flex flex-col items-center gap-1.5 p-2.5 rounded-xl hover:bg-white/10 transition">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br ${a.color} flex items-center justify-center shadow text-sm font-mono font-bold">${a.icon}</div>
+          <span class="text-xs">${a.name}</span>
+        </button>
+      `).join('');
+    }
+    function filterStart() { renderStartGrid(document.getElementById('start-search').value); }
+
+    function toggleStart(force) {
+      const el = document.getElementById('start-menu');
+      const show = force !== undefined ? force : el.classList.contains('hidden');
+      document.getElementById('quick-panel').classList.add('hidden');
+      el.classList.toggle('hidden', !show);
+      if (show) { renderStartGrid(''); document.getElementById('start-search').focus(); }
+    }
+
+    function toggleQuick() {
+      const el = document.getElementById('quick-panel');
+      document.getElementById('start-menu').classList.add('hidden');
+      el.classList.toggle('hidden');
+    }
+
+    function appContent(id) {
+      switch (id) {
+        case 'files':
+          return `<div class="space-y-2 text-xs">
+            <div class="flex gap-2 pb-2 border-b border-white/10 text-slate-300"><span>Home</span><span>·</span><span>Desktop</span><span>·</span><span>Downloads</span><span>·</span><span class="ml-auto text-emerald-400">sanos-files-rs (389 KB Rust)</span></div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div class="p-3 rounded-xl bg-white/5 border border-white/10">📁 Documents</div>
+              <div class="p-3 rounded-xl bg-white/5 border border-white/10">📁 Downloads</div>
+              <div class="p-3 rounded-xl bg-white/5 border border-white/10">📁 Pictures</div>
+              <div class="p-3 rounded-xl bg-white/5 border border-white/10">📄 README.md</div>
+              <div class="p-3 rounded-xl bg-white/5 border border-white/10">💿 SanOS-1.0-amd64.iso</div>
+              <div class="p-3 rounded-xl bg-white/5 border border-white/10">🛡️ SHA256SUMS</div>
+            </div>
+          </div>`;
+        case 'settings':
+          return `<div class="space-y-3 text-xs">
+            <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10"><span>Appearance</span><button onclick="toggleTheme()" class="px-3 py-1 rounded-lg bg-sky-600 text-white">Switch Light/Dark</button></div>
+            <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10"><span>macOS Spring & Dock Magnification</span><button onclick="toggleAnimations()" class="px-3 py-1 rounded-lg bg-white/15">Toggle (${state.anim ? 'ON' : 'OFF'})</button></div>
+            <div class="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10"><span>Performance Mode</span><div class="flex gap-1"><button onclick="setPower('power-saver')" class="px-2 py-1 rounded bg-white/10">Saver</button><button onclick="setPower('balanced')" class="px-2 py-1 rounded bg-sky-600 text-white">Balanced</button><button onclick="setPower('performance')" class="px-2 py-1 rounded bg-white/10">Perf</button></div></div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10 text-slate-300">Base: Debian 13.8 (Trixie) · Linux 6.12 · 0 non-free packages · MIT/GPL/FOSS</div>
+          </div>`;
+        case 'centres':
+          return `<div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10">🔄 Update Centre (APT)</div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10">🩺 Recovery Centre</div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10">💾 Backup Centre (rsync)</div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10">🧩 Driver Centre (free)</div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10">🔒 Privacy Dashboard (UFW)</div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10">🤖 Android / Waydroid (0 MB idle)</div>
+          </div>`;
+        case 'widgets':
+          return `<div class="space-y-2.5 text-xs">
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10"><div class="flex justify-between mb-1"><span>Idle RAM Target (2 GB PC)</span><span>280 / 2048 MB</span></div><div class="h-2 rounded bg-white/10"><div class="h-2 rounded bg-sky-400 w-[14%]"></div></div></div>
+            <div class="p-2.5 rounded-xl bg-white/5 border border-white/10"><div class="flex justify-between mb-1"><span>zram (zstd swap)</span><span>50% RAM Ready</span></div><div class="h-2 rounded bg-white/10"><div class="h-2 rounded bg-emerald-400 w-[50%]"></div></div></div>
+            <textarea class="w-full h-16 p-2 rounded-xl bg-slate-950/60 border border-white/10 text-white" placeholder="Offline quick notes..."></textarea>
+          </div>`;
+        case 'clipboard':
+          return `<div class="space-y-2 text-xs">
+            <div class="p-2 rounded-xl bg-white/5 border border-white/10">sha256sum -c SHA256SUMS</div>
+            <div class="p-2 rounded-xl bg-white/5 border border-white/10">sanos-power set balanced</div>
+            <div class="text-slate-400">Stored locally in ~/.local/state/sanos/clipboard.json</div>
+          </div>`;
+        case 'store':
+          return `<div class="space-y-2 text-xs">
+            <div class="flex justify-between p-2 rounded-xl bg-white/5 border border-white/10"><span>LibreOffice Writer</span><span class="text-emerald-400">APT Ready</span></div>
+            <div class="flex justify-between p-2 rounded-xl bg-white/5 border border-white/10"><span>GIMP · Inkscape · VLC</span><span class="text-emerald-400">100% FOSS</span></div>
+            <div class="flex justify-between p-2 rounded-xl bg-white/5 border border-white/10"><span>Waydroid (Optional)</span><span class="text-sky-300">On-Demand</span></div>
+          </div>`;
+        default:
+          return `<div class="font-mono text-xs text-emerald-300 bg-black/50 p-3 rounded-xl space-y-1">
+            <div>live@sanos:~$ cat /etc/os-release | head -n 2</div>
+            <div class="text-slate-200">PRETTY_NAME="SanOS 1.0 (Aurora)"</div>
+            <div class="text-slate-200">NAME="SanOS"</div>
+            <div>live@sanos:~$ sanos-power get</div>
+            <div class="text-sky-300">${state.power.toLowerCase()}</div>
+            <div>live@sanos:~$ <span class="animate-pulse">_</span></div>
+          </div>`;
+      }
+    }
+
+    function openApp(id) {
+      const app = APPS.find(a => a.id === id);
+      if (!app) return;
+      toggleStart(false);
+      document.getElementById('quick-panel').classList.add('hidden');
+      let existing = state.openWins[id];
+      if (existing) {
+        existing.minimized = false;
+        existing.el.classList.remove('win-genie-min', 'hidden');
+        existing.el.classList.add('win-open');
+        existing.el.style.zIndex = ++state.z;
+        renderDock();
+        return;
+      }
+      const el = document.createElement('div');
+      const offset = Object.keys(state.openWins).length * 24;
+      el.className = 'win-open pointer-events-auto absolute rounded-2xl border border-white/15 backdrop-blur-2xl bg-slate-900/90 text-slate-100 shadow-2xl overflow-hidden flex flex-col';
+      el.style.cssText = `width: min(500px, 92vw); left: ${Math.min(180 + offset, window.innerWidth - 360)}px; top: ${Math.max(24, 52 + offset)}px; z-index: ${++state.z};`;
+      el.onmousedown = () => { el.style.zIndex = ++state.z; };
+      el.innerHTML = `
+        <div class="flex items-center justify-between px-3.5 py-2 border-b border-white/10 bg-white/5">
+          <div class="flex items-center gap-2">
+            <button onclick="closeWin('${id}')" title="Close" class="w-3 h-3 rounded-full bg-rose-500 hover:brightness-110"></button>
+            <button onclick="minWin('${id}')" title="Genie Minimize" class="w-3 h-3 rounded-full bg-amber-400 hover:brightness-110"></button>
+            <button onclick="snapWin('${id}', 'max')" title="Maximize" class="w-3 h-3 rounded-full bg-emerald-400 hover:brightness-110"></button>
+            <span class="ml-2 text-xs font-semibold">${app.name}</span>
+          </div>
+          <div class="flex gap-1 text-[12px]">
+            <button onclick="snapWin('${id}','left')" class="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20" title="Snap Left">◧</button>
+            <button onclick="snapWin('${id}','right')" class="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20" title="Snap Right">◨</button>
+          </div>
+        </div>
+        <div class="p-4">${appContent(id)}</div>
+      `;
+      document.getElementById('windows-layer').appendChild(el);
+      state.openWins[id] = { el, desk: state.desk, minimized: false };
+      renderDock();
+    }
+
+    function closeWin(id) {
+      const w = state.openWins[id];
+      if (!w) return;
+      w.el.remove();
+      delete state.openWins[id];
+      renderDock();
+    }
+
+    function minWin(id) {
+      const w = state.openWins[id];
+      if (!w) return;
+      w.minimized = true;
+      w.el.classList.remove('win-open');
+      w.el.classList.add('win-genie-min');
+      setTimeout(() => { if (w.minimized) w.el.classList.add('hidden'); }, state.anim ? 340 : 10);
+      renderDock();
+    }
+
+    function snapWin(id, side) {
+      const w = state.openWins[id];
+      if (!w) return;
+      if (side === 'left') { w.el.style.left = '8px'; w.el.style.top = '8px'; w.el.style.width = 'calc(50% - 12px)'; }
+      if (side === 'right') { w.el.style.left = 'calc(50% + 4px)'; w.el.style.top = '8px'; w.el.style.width = 'calc(50% - 12px)'; }
+      if (side === 'max') { w.el.style.left = '8px'; w.el.style.top = '8px'; w.el.style.width = 'calc(100% - 16px)'; }
+    }
+
+    function switchDesk(n) {
+      state.desk = n;
+      for (let i = 1; i <= 4; i++) {
+        document.getElementById('desk-' + i).className = i === n
+          ? 'px-1.5 py-0.5 rounded bg-sky-500 text-white font-semibold'
+          : 'px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20';
+      }
+      Object.values(state.openWins).forEach(w => {
+        w.el.classList.toggle('hidden', w.desk !== n || w.minimized);
+      });
+    }
+
+    function toggleTheme() {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      const root = document.getElementById('os-root');
+      root.classList.remove('wp-dark', 'wp-light', 'wp-aurora', 'wp-minimal');
+      root.classList.add(state.theme === 'dark' ? 'wp-dark' : 'wp-light');
+      document.getElementById('btn-mode-toggle').textContent = state.theme === 'dark' ? 'Dark' : 'Light';
+    }
+
+    function toggleAnimations() {
+      state.anim = !state.anim;
+      document.getElementById('os-root').classList.toggle('anim-on', state.anim);
+      document.getElementById('btn-anim-toggle').textContent = `macOS Anim: ${state.anim ? 'ON' : 'OFF'}`;
+      if (!state.anim) resetDock();
+    }
+
+    function setPower(mode) {
+      state.power = mode === 'power-saver' ? 'Power Saver' : mode === 'performance' ? 'Performance' : 'Balanced';
+      document.getElementById('power-status').textContent = `Profile: ${state.power}`;
+      if (mode === 'power-saver') {
+        state.anim = false;
+        document.getElementById('os-root').classList.remove('anim-on');
+        document.getElementById('os-root').classList.remove('wp-dark', 'wp-light');
+        document.getElementById('os-root').classList.add('wp-minimal');
+        document.getElementById('btn-anim-toggle').textContent = 'macOS Anim: OFF';
+      } else {
+        state.anim = true;
+        document.getElementById('os-root').classList.add('anim-on');
+        document.getElementById('os-root').classList.remove('wp-minimal');
+        document.getElementById('os-root').classList.add(state.theme === 'dark' ? 'wp-dark' : 'wp-light');
+        document.getElementById('btn-anim-toggle').textContent = 'macOS Anim: ON';
+      }
+    }
+
+    function tickClock() {
+      const now = new Date();
+      document.getElementById('clock-time').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      document.getElementById('clock-date').textContent = now.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    }
+
+    renderDock();
+    renderStartGrid();
+    tickClock();
+    setInterval(tickClock, 10000);
+    setTimeout(() => openApp('settings'), 280);
+  </script>
+</body>
+</html>
