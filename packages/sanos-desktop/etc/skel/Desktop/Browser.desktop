@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Browser
+Exec=firefox-esr
+Icon=firefox-esr
+Terminal=false
+Type=Application

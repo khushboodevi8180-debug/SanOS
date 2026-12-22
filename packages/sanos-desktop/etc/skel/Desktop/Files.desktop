@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Files
+Exec=sanos-files
+Icon=sanos-files
+Terminal=false
+Type=Application

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Settings
+Comment=SanOS System Settings
+Exec=sanos-settings %u
+Icon=sanos-settings
+Terminal=false
+Type=Application
+Categories=Settings;System;
+StartupWMClass=sanos-settings

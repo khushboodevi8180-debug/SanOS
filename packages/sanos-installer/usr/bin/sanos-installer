@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""SanOS Graphical Live-to-Disk OS Installer."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GdkPixbuf, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, launch_app
+
+
+def list_target_disks() -> list[dict]:
+    """Return real block disks, protecting the live ISO boot medium."""
+    live_dev = ""
+    try:
+        r = subprocess.run(["findmnt", "-no", "SOURCE", "/run/live/medium"], capture_output=True, text=True)
+        live_dev = r.stdout.strip()
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["lsblk", "-J", "-d", "-b", "-o", "NAME,SIZE,MODEL,TRAN,TYPE,RM"], capture_output=True, text=True)
+        data = json.loads(r.stdout)
+        disks = []
+        for dev in data.get("blockdevices", []):
+            if dev.get("type") != "disk":
+                continue
+            path = f"/dev/{dev['name']}"
+            if live_dev and live_dev.startswith(path):
+                continue
+            size_gb = round(int(dev.get("size", 0)) / (1024 ** 3), 1)
+            disks.append({
+                "path": path,
+                "name": dev["name"],
+                "size_gb": size_gb,
+                "model": (dev.get("model") or "Disk").strip(),
+                "tran": dev.get("tran") or "",
+            })
+        return disks
+    except Exception:
+        return []
+
+
+def list_timezones() -> list[str]:
+    zones = ["UTC", "Asia/Kolkata", "America/New_York", "America/Los_Angeles", "Europe/London", "Europe/Berlin", "Asia/Tokyo", "Australia/Sydney"]
+    zi = Path("/usr/share/zoneinfo")
+    if zi.exists():
+        found = []
+        for region in ("Africa", "America", "Asia", "Australia", "Europe", "Pacific"):
+            rd = zi / region
+            if rd.exists():
+                for f in rd.rglob("*"):
+                    if f.is_file():
+                        found.append(f"{region}/{f.relative_to(rd)}")
+        if found:
+            return sorted(set(["UTC"] + found))
+    return zones
+
+
+class InstallerWindow(Gtk.Window):
+    def __init__(self, dry_run: bool = False):
+        super().__init__(title="Install SanOS" + (" [DRY RUN]" if dry_run else ""))
+        self.dry_run = dry_run
+        self.set_default_size(760, 560)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-installer")
+
+        self.cfg = {
+            "locale": "en_US.UTF-8",
+            "keyboard": "us",
+            "timezone": "UTC",
+            "fullname": "",
+            "username": "sanos",
+            "hostname": "sanos-pc",
+            "password": "",
+            "partition_mode": "auto",
+            "disk": "",
+            "manual_root": "",
+            "manual_efi": "",
+        }
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.pages = ["welcome", "region", "user", "disk", "confirm", "progress"]
+        self.page_idx = 0
+
+        self._build_welcome()
+        self._build_region()
+        self._build_user()
+        self._build_disk()
+        self._build_confirm()
+        self._build_progress()
+
+        root.pack_start(self.stack, True, True, 0)
+        root.pack_start(Gtk.Separator(), False, False, 0)
+
+        nav = Gtk.Box(spacing=10)
+        nav.set_border_width(12)
+        self.back_btn = Gtk.Button(label="‹ Back")
+        self.back_btn.connect("clicked", self._prev)
+        self.next_btn = Gtk.Button(label="Continue ›")
+        self.next_btn.get_style_context().add_class("suggested-action")
+        self.next_btn.connect("clicked", self._next)
+        cancel_btn = Gtk.Button(label="Quit (Try SanOS)")
+        cancel_btn.connect("clicked", Gtk.main_quit)
+        nav.pack_start(cancel_btn, False, False, 0)
+        nav.pack_end(self.next_btn, False, False, 0)
+        nav.pack_end(self.back_btn, False, False, 0)
+        root.pack_start(nav, False, False, 0)
+
+        self._sync_nav()
+
+    def _wrap_page(self, title: str, subtitle: str = "") -> Gtk.Box:
+        b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        b.set_border_width(28)
+        tl = Gtk.Label(xalign=0)
+        tl.set_markup(f"<span size='x-large' weight='bold'>{title}</span>")
+        b.pack_start(tl, False, False, 0)
+        if subtitle:
+            sl = Gtk.Label(label=subtitle, xalign=0)
+            sl.set_line_wrap(True)
+            sl.set_opacity(0.75)
+            b.pack_start(sl, False, False, 0)
+        return b
+
+    def _build_welcome(self):
+        b = self._wrap_page("Welcome to SanOS Installer", "Install SanOS 1.0 (Debian 13 Trixie) safely to your computer.")
+        logo = Path("/usr/share/icons/hicolor/256x256/apps/sanos-logo.png")
+        if logo.exists():
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(logo), 96, 96, True)
+            b.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 12)
+        info = Gtk.Label(xalign=0)
+        info.set_line_wrap(True)
+        info.set_markup(
+            "• <b>Try SanOS:</b> Click 'Quit (Try SanOS)' anytime to explore the live desktop.\n"
+            "• <b>Safe by design:</b> Existing disks are never modified until explicit confirmation.\n"
+            "• <b>Requirements:</b> x86_64 CPU, 2 GB RAM minimum (4 GB recommended), 10 GB+ free disk."
+        )
+        b.pack_start(info, False, False, 0)
+        self.stack.add_named(b, "welcome")
+
+    def _build_region(self):
+        b = self._wrap_page("Language, Keyboard & Time Zone")
+        grid = Gtk.Grid(row_spacing=12, column_spacing=14)
+        self.lang_cb = Gtk.ComboBoxText()
+        for loc, lbl in [("en_US.UTF-8", "English (US)"), ("en_GB.UTF-8", "English (UK)"), ("en_IN.UTF-8", "English (India)"),
+                         ("de_DE.UTF-8", "Deutsch"), ("fr_FR.UTF-8", "Français"), ("es_ES.UTF-8", "Español")]:
+            self.lang_cb.append(loc, lbl)
+        self.lang_cb.set_active_id("en_US.UTF-8")
+
+        self.kb_cb = Gtk.ComboBoxText()
+        for code, lbl in [("us", "English (US)"), ("gb", "English (UK)"), ("in", "India"), ("de", "German"), ("fr", "French"), ("es", "Spanish")]:
+            self.kb_cb.append(code, lbl)
+        self.kb_cb.set_active_id("us")
+
+        self.tz_cb = Gtk.ComboBoxText()
+        for tz in list_timezones():
+            self.tz_cb.append(tz, tz)
+        self.tz_cb.set_active_id("UTC")
+
+        grid.attach(Gtk.Label(label="Language:", xalign=0), 0, 0, 1, 1)
+        grid.attach(self.lang_cb, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Keyboard:", xalign=0), 0, 1, 1, 1)
+        grid.attach(self.kb_cb, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Time Zone:", xalign=0), 0, 2, 1, 1)
+        grid.attach(self.tz_cb, 1, 2, 1, 1)
+        b.pack_start(grid, False, False, 10)
+        self.stack.add_named(b, "region")
+
+    def _build_user(self):
+        b = self._wrap_page("Create Your Account", "This account uses standard permissions with sudo administrator elevation.")
+        grid = Gtk.Grid(row_spacing=10, column_spacing=14)
+        self.full_e = Gtk.Entry(placeholder_text="Your Full Name")
+        self.user_e = Gtk.Entry(text="sanos")
+        self.host_e = Gtk.Entry(text="sanos-pc")
+        self.pw1_e = Gtk.Entry(visibility=False, placeholder_text="Choose a strong password")
+        self.pw2_e = Gtk.Entry(visibility=False, placeholder_text="Confirm password")
+        for i, (lbl, w) in enumerate([("Full Name:", self.full_e), ("Username:", self.user_e),
+                                      ("Computer Name:", self.host_e), ("Password:", self.pw1_e), ("Confirm Password:", self.pw2_e)]):
+            grid.attach(Gtk.Label(label=lbl, xalign=0), 0, i, 1, 1)
+            grid.attach(w, 1, i, 1, 1)
+        b.pack_start(grid, False, False, 6)
+        self.stack.add_named(b, "user")
+
+    def _build_disk(self):
+        b = self._wrap_page("Installation Disk & Partitioning", "Live boot media is automatically hidden for safety.")
+        self.disk_cb = Gtk.ComboBoxText()
+        disks = list_target_disks()
+        if disks:
+            for d in disks:
+                self.disk_cb.append(d["path"], f"{d['path']} — {d['model']} ({d['size_gb']} GB)")
+            self.disk_cb.set_active(0)
+        else:
+            self.disk_cb.append("/dev/vda", "/dev/vda — (No writable non-live disk detected)")
+            self.disk_cb.set_active(0)
+        b.pack_start(Gtk.Label(label="Target Disk:", xalign=0), False, False, 0)
+        b.pack_start(self.disk_cb, False, False, 0)
+
+        self.rb_auto = Gtk.RadioButton.new_with_label_from_widget(None, "Automatic installation (erase selected disk, ext4 + GRUB)")
+        self.rb_manual = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Manual partitioning (choose existing partitions)")
+        b.pack_start(self.rb_auto, False, False, 6)
+        b.pack_start(self.rb_manual, False, False, 0)
+
+        man_box = Gtk.Box(spacing=8)
+        self.man_root_e = Gtk.Entry(placeholder_text="/dev/sda2 (root ext4)")
+        self.man_efi_e = Gtk.Entry(placeholder_text="/dev/sda1 (optional EFI)")
+        gp_btn = Gtk.Button(label="Open GParted")
+        gp_btn.connect("clicked", lambda *_: launch_app("pkexec gparted"))
+        man_box.pack_start(self.man_root_e, True, True, 0)
+        man_box.pack_start(self.man_efi_e, True, True, 0)
+        man_box.pack_start(gp_btn, False, False, 0)
+        b.pack_start(man_box, False, False, 0)
+        self.stack.add_named(b, "disk")
+
+    def _build_confirm(self):
+        b = self._wrap_page("Confirm Installation", "Please double-check every detail before proceeding.")
+        self.summary_lbl = Gtk.Label(xalign=0)
+        self.summary_lbl.set_line_wrap(True)
+        b.pack_start(self.summary_lbl, False, False, 8)
+        self.confirm_chk = Gtk.CheckButton(label="I understand this will permanently erase data on the selected disk/partition.")
+        b.pack_start(self.confirm_chk, False, False, 10)
+        self.stack.add_named(b, "confirm")
+
+    def _build_progress(self):
+        b = self._wrap_page("Installing SanOS...")
+        self.prog = Gtk.ProgressBar()
+        self.prog_lbl = Gtk.Label(label="Waiting to start...", xalign=0)
+        b.pack_start(self.prog_lbl, False, False, 0)
+        b.pack_start(self.prog, False, False, 0)
+        sc = Gtk.ScrolledWindow()
+        self.log_tv = Gtk.TextView()
+        self.log_tv.set_editable(False)
+        self.log_tv.set_monospace(True)
+        sc.add(self.log_tv)
+        b.pack_start(sc, True, True, 6)
+        self.reboot_btn = Gtk.Button(label="Restart Now")
+        self.reboot_btn.get_style_context().add_class("suggested-action")
+        self.reboot_btn.set_sensitive(False)
+        self.reboot_btn.connect("clicked", lambda *_: launch_app("systemctl reboot"))
+        b.pack_end(self.reboot_btn, False, False, 0)
+        self.stack.add_named(b, "progress")
+
+    def _err(self, text: str):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK, text=text)
+        d.run()
+        d.destroy()
+
+    def _sync_nav(self):
+        name = self.pages[self.page_idx]
+        self.stack.set_visible_child_name(name)
+        self.back_btn.set_sensitive(self.page_idx > 0 and name != "progress")
+        if name == "confirm":
+            self.next_btn.set_label("Install Now")
+        elif name == "progress":
+            self.next_btn.set_sensitive(False)
+        else:
+            self.next_btn.set_label("Continue ›")
+            self.next_btn.set_sensitive(True)
+
+    def _prev(self, *_):
+        if self.page_idx > 0:
+            self.page_idx -= 1
+            self._sync_nav()
+
+    def _next(self, *_):
+        name = self.pages[self.page_idx]
+        if name == "region":
+            self.cfg["locale"] = self.lang_cb.get_active_id()
+            self.cfg["keyboard"] = self.kb_cb.get_active_id()
+            self.cfg["timezone"] = self.tz_cb.get_active_id()
+        elif name == "user":
+            u = self.user_e.get_text().strip()
+            p1, p2 = self.pw1_e.get_text(), self.pw2_e.get_text()
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", u):
+                self._err("Username must start with a lowercase letter and use only a-z, 0-9, _ or -.")
+                return
+            if len(p1) < 4:
+                self._err("Password must be at least 4 characters long.")
+                return
+            if p1 != p2:
+                self._err("Passwords do not match.")
+                return
+            self.cfg["fullname"] = self.full_e.get_text().strip() or u
+            self.cfg["username"] = u
+            self.cfg["hostname"] = self.host_e.get_text().strip() or "sanos-pc"
+            self.cfg["password"] = p1
+        elif name == "disk":
+            self.cfg["disk"] = self.disk_cb.get_active_id() or ""
+            self.cfg["partition_mode"] = "auto" if self.rb_auto.get_active() else "manual"
+            self.cfg["manual_root"] = self.man_root_e.get_text().strip()
+            self.cfg["manual_efi"] = self.man_efi_e.get_text().strip()
+            self.summary_lbl.set_markup(
+                f"<b>Target Disk:</b> {self.cfg['disk']} ({self.cfg['partition_mode']})\n"
+                f"<b>User Account:</b> {self.cfg['username']}@{self.cfg['hostname']}\n"
+                f"<b>Locale / TZ / KB:</b> {self.cfg['locale']} · {self.cfg['timezone']} · {self.cfg['keyboard']}\n"
+                f"<b>Mode:</b> {'DRY RUN (safe preview)' if self.dry_run else 'LIVE DISK INSTALL'}"
+            )
+        elif name == "confirm":
+            if not self.confirm_chk.get_active():
+                self._err("Please check the confirmation box before starting installation.")
+                return
+            self.page_idx += 1
+            self._sync_nav()
+            self._start_install()
+            return
+
+        if self.page_idx < len(self.pages) - 1:
+            self.page_idx += 1
+            self._sync_nav()
+
+    def _start_install(self):
+        fd, cfg_path = tempfile.mkstemp(prefix="sanos-inst-", suffix=".json")
+        os.chmod(cfg_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self.cfg, f)
+
+        if self.dry_run:
+            cmd = ["python3", "/usr/lib/sanos/sanos-install-backend", "--config", cfg_path, "--dry-run"]
+        else:
+            cmd = ["pkexec", "/usr/lib/sanos/sanos-install-backend", "--config", cfg_path, "--confirm-wipe", "YES"]
+
+        def worker():
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                for line in proc.stdout:
+                    if line.startswith("PROGRESS "):
+                        parts = line.strip().split(" ", 2)
+                        pct = int(parts[1]) / 100.0
+                        msg = parts[2] if len(parts) > 2 else ""
+                        GLib.idle_add(self.prog.set_fraction, pct)
+                        GLib.idle_add(self.prog_lbl.set_text, msg)
+                    GLib.idle_add(self._append_log, line)
+                rc = proc.wait()
+            except Exception as exc:
+                rc = 1
+                GLib.idle_add(self._append_log, f"ERROR: {exc}\n")
+            finally:
+                try:
+                    os.unlink(cfg_path)
+                except Exception:
+                    pass
+
+            def finish():
+                if rc == 0:
+                    self.prog.set_fraction(1.0)
+                    self.prog_lbl.set_text("Installation completed successfully!" + (" (Dry run)" if self.dry_run else ""))
+                    self.reboot_btn.set_sensitive(not self.dry_run)
+                else:
+                    self.prog_lbl.set_text(f"Installation failed (exit code {rc}). Review log below.")
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _append_log(self, text: str):
+        buf = self.log_tv.get_buffer()
+        buf.insert(buf.get_end_iter(), text)
+
+
+def main():
+    apply_gtk_theme()
+    win = InstallerWindow(dry_run=("--dry-run" in sys.argv))
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

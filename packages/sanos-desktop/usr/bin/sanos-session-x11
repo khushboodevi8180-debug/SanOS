@@ -1,0 +1,15 @@
+#!/bin/sh
+# SanOS X11 Fallback Session Launcher (openbox + optional picom + sanos-shell)
+export XDG_CURRENT_DESKTOP=SanOS:Openbox
+export XDG_SESSION_TYPE=x11
+export XDG_SESSION_DESKTOP=sanos-x11
+export GDK_BACKEND=x11
+export GTK_THEME=SanOS-Dark
+
+mkdir -p "$HOME/.config/openbox" "$HOME/.config/sanos" "$HOME/Desktop" "$HOME/Documents" \
+         "$HOME/Downloads" "$HOME/Pictures/Screenshots" "$HOME/Music" "$HOME/Videos"
+for f in rc.xml autostart; do
+    [ ! -f "$HOME/.config/openbox/$f" ] && [ -f "/usr/share/sanos/defaults/openbox/$f" ] && cp "/usr/share/sanos/defaults/openbox/$f" "$HOME/.config/openbox/$f"
+done
+
+exec openbox-session

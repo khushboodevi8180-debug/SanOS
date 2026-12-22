@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=SanOS (Wayland)
+Comment=Lightweight Windows 11-inspired Wayland session powered by labwc
+Exec=/usr/bin/sanos-session-wayland
+Type=Application
+DesktopNames=SanOS;wlroots

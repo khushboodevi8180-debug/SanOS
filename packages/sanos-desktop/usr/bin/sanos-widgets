@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""SanOS Widgets Panel — Live real Linux telemetry, calendar, and offline quick notes."""
+
+import datetime
+import shutil
+import sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import CONFIG_DIR, apply_gtk_theme, load_config
+
+NOTES_FILE = CONFIG_DIR / "notes.txt"
+
+
+def read_cpu_times() -> tuple[int, int]:
+    try:
+        vals = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:]))
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+        return idle, sum(vals)
+    except Exception:
+        return 0, 1
+
+
+def read_mem_pct() -> tuple[float, str]:
+    try:
+        info = {}
+        for ln in Path("/proc/meminfo").read_text().splitlines():
+            p = ln.split(":")
+            if len(p) == 2:
+                info[p[0]] = int(p[1].strip().split()[0])
+        tot = info.get("MemTotal", 1)
+        avail = info.get("MemAvailable", 0)
+        used = tot - avail
+        return used / tot, f"{used/1024:.0f} MB / {tot/1024:.0f} MB"
+    except Exception:
+        return 0.0, "Unknown"
+
+
+def read_disk_pct() -> tuple[float, str]:
+    u = shutil.disk_usage("/")
+    return u.used / max(1, u.total), f"{u.used/(1024**3):.1f} / {u.total/(1024**3):.1f} GB"
+
+
+def read_uptime() -> str:
+    try:
+        secs = int(float(Path("/proc/uptime").read_text().split()[0]))
+        h, rem = divmod(secs, 3600)
+        m, _ = divmod(rem, 60)
+        return f"{h}h {m}m"
+    except Exception:
+        return "Unknown"
+
+
+class WidgetsWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS Widgets")
+        self.set_default_size(360, 620)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("utilities-system-monitor")
+        self._prev_cpu = read_cpu_times()
+
+        sc = Gtk.ScrolledWindow()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(16)
+        sc.add(box)
+        self.add(sc)
+
+        # Clock card
+        cc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        cc.get_style_context().add_class("sanos-card")
+        self.clock_lbl = Gtk.Label(xalign=0)
+        self.date_lbl = Gtk.Label(xalign=0)
+        cc.pack_start(self.clock_lbl, False, False, 0)
+        cc.pack_start(self.date_lbl, False, False, 0)
+        box.pack_start(cc, False, False, 0)
+
+        # Live System Telemetry card
+        mc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        mc.get_style_context().add_class("sanos-card")
+        hdr = Gtk.Label(xalign=0)
+        hdr.set_markup("<b>System Health (Live)</b>")
+        mc.pack_start(hdr, False, False, 0)
+        self.cpu_bar = Gtk.ProgressBar(show_text=True)
+        self.ram_bar = Gtk.ProgressBar(show_text=True)
+        self.disk_bar = Gtk.ProgressBar(show_text=True)
+        self.meta_lbl = Gtk.Label(xalign=0)
+        for lbl, bar in [("CPU", self.cpu_bar), ("RAM", self.ram_bar), ("Disk (/)", self.disk_bar)]:
+            mc.pack_start(Gtk.Label(label=lbl, xalign=0), False, False, 0)
+            mc.pack_start(bar, False, False, 0)
+        mc.pack_start(self.meta_lbl, False, False, 2)
+        box.pack_start(mc, False, False, 0)
+
+        # Offline Quick Notes card
+        nc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        nc.get_style_context().add_class("sanos-card")
+        nh = Gtk.Label(xalign=0)
+        nh.set_markup("<b>Quick Notes (Saved Locally)</b>")
+        nc.pack_start(nh, False, False, 0)
+        self.notes_tv = Gtk.TextView()
+        self.notes_tv.set_wrap_mode(Gtk.WrapMode.WORD)
+        self.notes_tv.set_size_request(-1, 140)
+        if NOTES_FILE.exists():
+            self.notes_tv.get_buffer().set_text(NOTES_FILE.read_text(encoding="utf-8"))
+        save_btn = Gtk.Button(label="Save Notes")
+        save_btn.connect("clicked", self._save_notes)
+        nc.pack_start(self.notes_tv, True, True, 0)
+        nc.pack_start(save_btn, False, False, 0)
+        box.pack_start(nc, False, False, 0)
+
+        # Calendar card
+        cal = Gtk.Calendar()
+        box.pack_start(cal, False, False, 0)
+
+        self._refresh()
+        GLib.timeout_add_seconds(2, self._refresh)
+
+    def _save_notes(self, _):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        buf = self.notes_tv.get_buffer()
+        txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+        NOTES_FILE.write_text(txt, encoding="utf-8")
+
+    def _refresh(self) -> bool:
+        now = datetime.datetime.now()
+        self.clock_lbl.set_markup(f"<span size='xx-large' weight='bold'>{now.strftime('%H:%M')}</span>")
+        self.date_lbl.set_text(now.strftime("%A, %B %d, %Y"))
+
+        idle2, tot2 = read_cpu_times()
+        d_idle = idle2 - self._prev_cpu[0]
+        d_tot = max(1, tot2 - self._prev_cpu[1])
+        self._prev_cpu = (idle2, tot2)
+        cpu_pct = max(0.0, min(1.0, 1.0 - (d_idle / d_tot)))
+        self.cpu_bar.set_fraction(cpu_pct)
+        self.cpu_bar.set_text(f"{cpu_pct * 100:.0f}%")
+
+        rp, rt = read_mem_pct()
+        self.ram_bar.set_fraction(rp)
+        self.ram_bar.set_text(rt)
+
+        dp, dt = read_disk_pct()
+        self.disk_bar.set_fraction(dp)
+        self.disk_bar.set_text(dt)
+
+        mode = load_config().get("performance_mode", "balanced").title()
+        self.meta_lbl.set_text(f"Uptime: {read_uptime()}  ·  Mode: {mode}")
+        return True
+
+
+def main():
+    apply_gtk_theme()
+    win = WidgetsWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

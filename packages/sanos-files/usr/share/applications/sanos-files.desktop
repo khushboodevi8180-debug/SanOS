@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Files
+Comment=SanOS File Manager
+Exec=sanos-files %U
+Icon=sanos-files
+Terminal=false
+Type=Application
+Categories=System;FileManager;Utility;
+MimeType=inode/directory;
+StartupWMClass=sanos-files

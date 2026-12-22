@@ -1,0 +1,10 @@
+#!/bin/sh
+# SanOS Screen Locker (Wayland swaylock / X11 i3lock fallback)
+WALLPAPER="/usr/share/backgrounds/sanos/sanos-dark.png"
+if [ -n "$WAYLAND_DISPLAY" ] && command -v swaylock >/dev/null 2>&1; then
+    exec swaylock -f -i "$WALLPAPER" --indicator-radius 54 --ring-color 3b82f6 --inside-color 0f172acc --text-color f1f5f9
+elif command -v i3lock >/dev/null 2>&1; then
+    exec i3lock -n -c 0b1220
+elif command -v loginctl >/dev/null 2>&1; then
+    exec loginctl lock-session
+fi

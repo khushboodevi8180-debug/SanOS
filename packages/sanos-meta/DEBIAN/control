@@ -1,0 +1,10 @@
+Package: sanos-meta
+Version: 1.0.0
+Section: metapackages
+Priority: optional
+Architecture: all
+Maintainer: SanOS Team <dev@sanos.local>
+Depends: sanos-branding, sanos-desktop, sanos-files, sanos-settings, sanos-store, sanos-installer, sanos-centres, firefox-esr, mousepad, galculator, ristretto, celluloid, audacious, xfce4-terminal, xfce4-taskmanager, xarchiver, atril
+Description: SanOS complete lightweight Windows 11-inspired Linux desktop metapackage
+ Pulls in the full SanOS custom shell, system utilities, and curated Debian
+ lightweight application ecosystem.

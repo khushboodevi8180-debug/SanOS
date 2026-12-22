@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 /usr/lib/sanos/sanos_centres.py privacy "$@"

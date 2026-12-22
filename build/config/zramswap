@@ -1,0 +1,4 @@
+# SanOS ZRAM Compressed Swap (optimized for 2 GB - 4 GB RAM systems)
+ALGO=zstd
+PERCENT=50
+PRIORITY=100

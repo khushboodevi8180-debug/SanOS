@@ -1,0 +1,58 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+    <adaptiveSync>no</adaptiveSync>
+    <xwayland>yes</xwayland>
+  </core>
+  <desktops>
+    <number>4</number>
+  </desktops>
+  <theme>
+    <name>SanOS-Dark</name>
+    <cornerRadius>10</cornerRadius>
+    <font name="Inter" size="10"/>
+    <titlebar>
+      <layout>icon:iconify,max,close</layout>
+      <showTitle>yes</showTitle>
+    </titlebar>
+  </theme>
+  <keyboard>
+    <default/>
+    <!-- Multitasking & Window Snapping (Windows 11-inspired) -->
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left"/></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
+    <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
+    <keybind key="W-Down"><action name="Iconify"/></keybind>
+    <!-- Virtual Desktops -->
+    <keybind key="W-C-Left"><action name="GoToDesktop" to="left"/></keybind>
+    <keybind key="W-C-Right"><action name="GoToDesktop" to="right"/></keybind>
+    <keybind key="W-1"><action name="GoToDesktop" to="1"/></keybind>
+    <keybind key="W-2"><action name="GoToDesktop" to="2"/></keybind>
+    <keybind key="W-3"><action name="GoToDesktop" to="3"/></keybind>
+    <keybind key="W-4"><action name="GoToDesktop" to="4"/></keybind>
+    <!-- SanOS Shortcuts -->
+    <keybind key="W-e"><action name="Execute" command="sanos-files"/></keybind>
+    <keybind key="W-i"><action name="Execute" command="sanos-settings"/></keybind>
+    <keybind key="W-v"><action name="Execute" command="sanos-clipboard"/></keybind>
+    <keybind key="W-w"><action name="Execute" command="sanos-widgets"/></keybind>
+    <keybind key="W-l"><action name="Execute" command="sanos-lock"/></keybind>
+    <keybind key="W-Return"><action name="Execute" command="xfce4-terminal"/></keybind>
+    <keybind key="Print"><action name="Execute" command="sanos-screenshot"/></keybind>
+  </keyboard>
+  <mouse>
+    <default/>
+  </mouse>
+  <focus>
+    <followMouse>no</followMouse>
+  </focus>
+  <libinput>
+    <device category="touchpad">
+      <tap>yes</tap>
+      <naturalScroll>yes</naturalScroll>
+    </device>
+  </libinput>
+</labwc_config>

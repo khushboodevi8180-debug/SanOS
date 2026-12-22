@@ -1,0 +1,10 @@
+Package: sanos-branding
+Version: 1.0.0
+Section: misc
+Priority: optional
+Architecture: all
+Maintainer: SanOS Team <dev@sanos.local>
+Description: Original SanOS visual identity, themes, wallpapers, icons, and sounds
+ Includes original SanOS prism emblem logo, Fluent-inspired Light and Dark GTK3
+ themes, Labwc and Openbox window themes, GRUB and Plymouth boot themes,
+ LightDM login styling, and synthesized system sound effects.

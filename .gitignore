@@ -1,0 +1,12 @@
+# Build artifacts & large binaries (shipped via GitHub Releases)
+build/work/
+output/SanOS-1.0-amd64.iso
+output/SanOS-Setup.exe
+output/debs/*.deb
+output/debs/Packages.gz
+crates/*/target/
+windows/*/target/
+__pycache__/
+*.pyc
+*.ppm
+*.sock

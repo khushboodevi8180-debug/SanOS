@@ -1,0 +1,17 @@
+#!/bin/sh
+# SanOS Wayland Session Launcher (labwc + XWayland + sanos-shell)
+export XDG_CURRENT_DESKTOP=SanOS:wlroots
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=sanos-wayland
+export GDK_BACKEND=wayland,x11
+export QT_QPA_PLATFORM=wayland;xcb
+export MOZ_ENABLE_WAYLAND=1
+export GTK_THEME=SanOS-Dark
+
+mkdir -p "$HOME/.config/labwc" "$HOME/.config/sanos" "$HOME/Desktop" "$HOME/Documents" \
+         "$HOME/Downloads" "$HOME/Pictures/Screenshots" "$HOME/Music" "$HOME/Videos"
+for f in rc.xml autostart environment; do
+    [ ! -f "$HOME/.config/labwc/$f" ] && [ -f "/usr/share/sanos/defaults/labwc/$f" ] && cp "/usr/share/sanos/defaults/labwc/$f" "$HOME/.config/labwc/$f"
+done
+
+exec dbus-run-session -- labwc -C "$HOME/.config/labwc"

@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Shared configuration, theming, and system helpers for SanOS."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config" / "sanos"
+CONFIG_FILE = CONFIG_DIR / "settings.json"
+NOTIF_HISTORY_FILE = CONFIG_DIR / "notifications.json"
+STATE_DIR = Path.home() / ".local" / "state" / "sanos"
+
+DEFAULTS = {
+    "theme": "dark",  # "dark" | "light"
+    "accent": "#3b82f6",
+    "wallpaper": "/usr/share/backgrounds/sanos/sanos-dark.png",
+    "performance_mode": "balanced",  # "power-saver" | "balanced" | "performance"
+    "reduced_effects": False,
+    "animations": True,
+    "transparency": True,
+    "taskbar_height": 48,
+    "taskbar_align": "center",  # "center" | "left"
+    "clock_24h": False,
+    "show_desktop_icons": True,
+    "sounds_enabled": True,
+    "font_scale": 1.0,
+    "high_contrast": False,
+    "pinned_apps": [
+        "sanos-files.desktop",
+        "firefox-esr.desktop",
+        "sanos-settings.desktop",
+        "sanos-store.desktop",
+        "xfce4-terminal.desktop",
+        "mousepad.desktop",
+        "galculator.desktop",
+        "sanos-screenshot.desktop",
+    ],
+    "lock_timeout_min": 10,
+}
+
+WALLPAPERS = [
+    ("SanOS Dark Bloom", "/usr/share/backgrounds/sanos/sanos-dark.png"),
+    ("SanOS Light Bloom", "/usr/share/backgrounds/sanos/sanos-light.png"),
+    ("SanOS Aurora", "/usr/share/backgrounds/sanos/sanos-aurora.png"),
+    ("SanOS Minimal (Low RAM)", "/usr/share/backgrounds/sanos/sanos-minimal.png"),
+]
+
+ACCENT_COLORS = [
+    ("Ocean Blue", "#3b82f6"),
+    ("Fluent Cobalt", "#0067c0"),
+    ("Teal Cyan", "#06b6d4"),
+    ("Emerald", "#10b981"),
+    ("Indigo", "#6366f1"),
+    ("Rose", "#f43f5e"),
+]
+
+
+def load_config() -> dict:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    cfg = dict(DEFAULTS)
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    tmp.replace(CONFIG_FILE)
+    sync_gtk_settings(cfg)
+
+
+def sync_gtk_settings(cfg: dict) -> None:
+    theme_name = "SanOS-Dark" if cfg.get("theme", "dark") == "dark" else "SanOS-Light"
+    icon_name = "Papirus-Dark" if cfg.get("theme", "dark") == "dark" else "Papirus-Light"
+    prefer_dark = 1 if cfg.get("theme", "dark") == "dark" else 0
+    anim = 1 if (cfg.get("animations", True) and not cfg.get("reduced_effects", False)) else 0
+
+    gtk3_dir = Path.home() / ".config" / "gtk-3.0"
+    gtk3_dir.mkdir(parents=True, exist_ok=True)
+    ini = (
+        "[Settings]\n"
+        f"gtk-theme-name={theme_name}\n"
+        f"gtk-icon-theme-name={icon_name}\n"
+        "gtk-font-name=Inter 10\n"
+        f"gtk-application-prefer-dark-theme={prefer_dark}\n"
+        f"gtk-enable-animations={anim}\n"
+        "gtk-decoration-layout=menu:minimize,maximize,close\n"
+    )
+    (gtk3_dir / "settings.ini").write_text(ini, encoding="utf-8")
+
+    # Notify running sanos-shell to reload live
+    pid_file = STATE_DIR / "shell.pid"
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text().strip())
+            os.kill(pid, 10)  # SIGUSR1
+        except Exception:
+            pass
+
+
+def apply_gtk_theme(cfg: dict | None = None):
+    """Apply SanOS Fluent CSS provider to the current GTK3 process."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk
+
+    if cfg is None:
+        cfg = load_config()
+    theme = cfg.get("theme", "dark")
+    accent = cfg.get("accent", "#3b82f6")
+    theme_dir = "SanOS-Dark" if theme == "dark" else "SanOS-Light"
+    css_path = Path(f"/usr/share/themes/{theme_dir}/gtk-3.0/gtk.css")
+
+    screen = Gdk.Screen.get_default()
+    if screen is None:
+        return
+
+    provider = Gtk.CssProvider()
+    if css_path.exists():
+        raw = css_path.read_text(encoding="utf-8")
+        # Override accent dynamically
+        raw += f"\n@define-color sanos_accent {accent};\n"
+        if cfg.get("reduced_effects") or not cfg.get("transparency", True):
+            raw += (
+                "\n.sanos-taskbar { background-color: "
+                + ("#121a28" if theme == "dark" else "#f3f6fb")
+                + "; }\n"
+                ".sanos-start-panel { background-color: "
+                + ("#141c2c" if theme == "dark" else "#fafcff")
+                + "; }\n"
+            )
+        if cfg.get("high_contrast"):
+            raw += (
+                "\n* { border-color: #ffffff; }\n"
+                if theme == "dark"
+                else "\n* { border-color: #000000; }\n"
+            )
+        try:
+            provider.load_from_data(raw.encode("utf-8"))
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+        except Exception:
+            pass
+
+    settings = Gtk.Settings.get_default()
+    if settings:
+        settings.set_property("gtk-application-prefer-dark-theme", theme == "dark")
+        settings.set_property(
+            "gtk-enable-animations",
+            bool(cfg.get("animations", True) and not cfg.get("reduced_effects", False)),
+        )
+
+
+def is_wayland() -> bool:
+    return bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+
+
+def is_live_session() -> bool:
+    if Path("/run/live/medium").exists():
+        return True
+    try:
+        cmdline = Path("/proc/cmdline").read_text(encoding="utf-8")
+        return "boot=live" in cmdline
+    except Exception:
+        return False
+
+
+def play_sound(name: str) -> None:
+    cfg = load_config()
+    if not cfg.get("sounds_enabled", True):
+        return
+    wav = Path(f"/usr/share/sounds/sanos/{name}.wav")
+    if not wav.exists():
+        return
+    for player in ("pw-play", "paplay", "aplay"):
+        if shutil.which(player):
+            try:
+                subprocess.Popen(
+                    [player, str(wav)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+            return
+
+
+def launch_app(cmd: str) -> None:
+    if not cmd:
+        return
+    try:
+        subprocess.Popen(
+            cmd,
+            shell=isinstance(cmd, str),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass

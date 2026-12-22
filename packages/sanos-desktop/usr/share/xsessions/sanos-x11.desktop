@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=SanOS (X11 Fallback)
+Comment=Lightweight X11 session powered by Openbox for older hardware
+Exec=/usr/bin/sanos-session-x11
+Type=Application
+DesktopNames=SanOS;Openbox

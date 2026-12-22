@@ -1,0 +1,9 @@
+#!/bin/sh
+# SanOS Openbox X11 Autostart
+(sleep 1 && lxpolkit) >/dev/null 2>&1 &
+MODE=$(sanos-power get 2>/dev/null || echo balanced)
+if [ "$MODE" != "power-saver" ] && command -v picom >/dev/null 2>&1; then
+    picom -b --backend xrender >/dev/null 2>&1 &
+fi
+(sleep 1 && sanos-shell) >/dev/null 2>&1 &
+(sleep 2 && [ -f /run/live/medium/live/filesystem.squashfs ] && sanos-welcome) >/dev/null 2>&1 &

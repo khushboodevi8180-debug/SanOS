@@ -1,0 +1,42 @@
+# SanOS Light Openbox-3 / Labwc Theme (Rounded Fluent Borders)
+border.width: 1
+border.color: #cbd5e1
+window.active.border.color: #0067c0
+window.inactive.border.color: #dbe4ef
+padding.width: 10
+padding.height: 7
+window.handle.width: 4
+window.client.padding.width: 0
+window.client.padding.height: 0
+window.label.text.justify: left
+window.cornerRadius: 10
+
+window.active.title.bg: flat solid
+window.active.title.bg.color: #ffffff
+window.active.label.bg: parentrelative
+window.active.label.text.color: #0f172a
+window.active.button.unpressed.bg: parentrelative
+window.active.button.unpressed.image.color: #334155
+window.active.button.hover.bg: flat solid
+window.active.button.hover.bg.color: #e2e8f0
+window.active.button.hover.image.color: #0f172a
+window.active.button.close.hover.bg: flat solid
+window.active.button.close.hover.bg.color: #e11d48
+window.active.button.close.hover.image.color: #ffffff
+
+window.inactive.title.bg: flat solid
+window.inactive.title.bg.color: #f3f6fb
+window.inactive.label.bg: parentrelative
+window.inactive.label.text.color: #64748b
+window.inactive.button.unpressed.bg: parentrelative
+window.inactive.button.unpressed.image.color: #94a3b8
+
+menu.border.width: 1
+menu.border.color: #cbd5e1
+menu.items.bg: flat solid
+menu.items.bg.color: #ffffff
+menu.items.text.color: #0f172a
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #0067c0
+menu.items.active.text.color: #ffffff
+menu.separator.color: #e2e8f0

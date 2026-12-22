@@ -1,0 +1,12 @@
+Package: sanos-desktop
+Version: 1.0.0
+Section: x11
+Priority: optional
+Architecture: all
+Maintainer: SanOS Team <dev@sanos.local>
+Depends: python3, python3-gi, python3-gi-cairo, python3-dbus, python3-xdg, gir1.2-gtk-3.0, gir1.2-gtklayershell-0.1, gir1.2-gdkpixbuf-2.0, labwc, openbox, sanos-branding
+Description: SanOS lightweight Windows 11-inspired desktop shell and utilities
+ Provides sanos-shell (centered taskbar, Start menu, search, Quick Settings,
+ Notification Center, Calendar, Desktop icons), sanos-power (Power Saver /
+ Balanced / Performance profiles), sanos-screenshot, sanos-lock, and
+ Wayland (labwc) + X11 (openbox) session configurations.

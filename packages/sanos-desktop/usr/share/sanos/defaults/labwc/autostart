@@ -1,0 +1,5 @@
+#!/bin/sh
+# SanOS Labwc Autostart
+(sleep 1 && lxpolkit) >/dev/null 2>&1 &
+(sleep 1 && sanos-shell) >/dev/null 2>&1 &
+(sleep 2 && [ -f /run/live/medium/live/filesystem.squashfs ] && sanos-welcome) >/dev/null 2>&1 &

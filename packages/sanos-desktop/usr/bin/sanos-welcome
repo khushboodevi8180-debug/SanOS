@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""SanOS Welcome Dialog (offers Try SanOS vs Install SanOS on Live ISO)."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GdkPixbuf
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, is_live_session, launch_app
+
+
+class WelcomeWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Welcome to SanOS")
+        self.set_default_size(560, 380)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_resizable(False)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        vbox.set_border_width(28)
+        self.add(vbox)
+
+        logo_path = Path("/usr/share/icons/hicolor/256x256/apps/sanos-logo.png")
+        if logo_path.exists():
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(logo_path), 76, 76, True)
+            vbox.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+
+        t = Gtk.Label()
+        t.set_markup("<span size='xx-large' weight='bold'>Welcome to SanOS</span>")
+        vbox.pack_start(t, False, False, 0)
+
+        sub = Gtk.Label()
+        sub.set_markup("<span color='#94a3b8'>Fast, lightweight, Windows 11-inspired Linux powered by Debian 13.</span>")
+        sub.set_line_wrap(True)
+        vbox.pack_start(sub, False, False, 0)
+
+        btn_row = Gtk.Box(spacing=14, homogeneous=True)
+        btn_row.set_margin_top(16)
+
+        try_btn = Gtk.Button(label="Try SanOS")
+        try_btn.connect("clicked", lambda *_: Gtk.main_quit())
+        btn_row.pack_start(try_btn, True, True, 0)
+
+        if is_live_session() or "--force" in sys.argv:
+            inst_btn = Gtk.Button(label="Install SanOS")
+            inst_btn.get_style_context().add_class("suggested-action")
+            inst_btn.connect("clicked", lambda *_: (launch_app("sanos-installer"), Gtk.main_quit()))
+            btn_row.pack_start(inst_btn, True, True, 0)
+        else:
+            set_btn = Gtk.Button(label="Open Settings")
+            set_btn.get_style_context().add_class("suggested-action")
+            set_btn.connect("clicked", lambda *_: (launch_app("sanos-settings"), Gtk.main_quit()))
+            btn_row.pack_start(set_btn, True, True, 0)
+
+        vbox.pack_start(btn_row, False, False, 0)
+
+        # Quick tips
+        tips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, homogeneous=True)
+        tips.set_margin_top(12)
+        for label, cmd in [
+            ("File Manager", "sanos-files"),
+            ("App Store", "sanos-store"),
+            ("Settings", "sanos-settings"),
+        ]:
+            b = Gtk.Button(label=label)
+            b.get_style_context().add_class("flat")
+            b.connect("clicked", lambda _, c=cmd: launch_app(c))
+            tips.pack_start(b, True, True, 0)
+        vbox.pack_end(tips, False, False, 0)
+
+
+def main():
+    apply_gtk_theme()
+    win = WelcomeWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

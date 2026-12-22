@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Settings
+Exec=sanos-settings
+Icon=sanos-settings
+Terminal=false
+Type=Application

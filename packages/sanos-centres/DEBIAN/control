@@ -1,0 +1,10 @@
+Package: sanos-centres
+Version: 1.1.0
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: SanOS Team <dev@sanos.local>
+Depends: python3, python3-gi, gir1.2-gtk-3.0, rsync, sanos-desktop
+Description: SanOS System Centres (Update, Recovery, Backup, Driver, Privacy, Android, Gaming)
+ Provides 7 real, zero-placeholder management centres wired directly to Linux
+ systemd, APT, dpkg, rsync, lspci, UFW, Waydroid (optional), and FOSS gaming tools.

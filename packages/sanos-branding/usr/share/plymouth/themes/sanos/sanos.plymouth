@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=SanOS
+Description=SanOS Fluent Boot Splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/sanos
+ScriptFile=/usr/share/plymouth/themes/sanos/sanos.script

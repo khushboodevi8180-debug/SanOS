@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=SanOS Recovery Centre
+Exec=sanos-recovery
+Icon=system-reboot
+Terminal=false
+Type=Application
+Categories=System;Utility;

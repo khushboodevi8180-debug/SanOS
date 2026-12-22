@@ -1,0 +1,11 @@
+Package: sanos-installer
+Version: 1.0.0
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: SanOS Team <dev@sanos.local>
+Depends: python3, python3-gi, gir1.2-gtk-3.0, parted, dosfstools, e2fsprogs, squashfs-tools, grub2-common, pkexec, sanos-desktop
+Description: SanOS graphical Live-to-Disk operating system installer
+ Supports Live boot ("Try SanOS"), Language/Keyboard/Timezone selection, user
+ creation, safe disk selection protecting live media, automatic & manual
+ partitioning, real ext4 + GRUB (UEFI/BIOS) installation, and explicit confirmation.

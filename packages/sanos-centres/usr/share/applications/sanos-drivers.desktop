@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=SanOS Driver Centre
+Exec=sanos-drivers
+Icon=preferences-system
+Terminal=false
+Type=Application
+Categories=System;Utility;

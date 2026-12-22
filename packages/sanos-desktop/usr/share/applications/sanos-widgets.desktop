@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Widgets
+Comment=Live system telemetry, calendar, and offline quick notes
+Exec=sanos-widgets
+Icon=utilities-system-monitor
+Terminal=false
+Type=Application
+Categories=Utility;System;

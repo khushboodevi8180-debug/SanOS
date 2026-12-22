@@ -1,0 +1,715 @@
+#!/usr/bin/env python3
+"""SanOS File Manager — Lightweight Fluent-inspired real Linux file manager."""
+
+import datetime
+import mimetypes
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import urllib.parse
+import zipfile
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, Gio, GLib, Pango
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, launch_app
+
+
+def human_size(num: int) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024.0:
+            return f"{num:.0f} {unit}" if unit == "B" else f"{num:.1f} {unit}"
+        num /= 1024.0
+    return f"{num:.1f} PB"
+
+
+def detect_usb_mounts() -> list[tuple[str, Path]]:
+    mounts = []
+    for base in (Path(f"/media/{os.environ.get('USER', '')}"), Path("/media"), Path("/run/media")):
+        if not base.exists():
+            continue
+        try:
+            for d in base.iterdir():
+                if d.is_dir() and d.name != os.environ.get("USER", ""):
+                    mounts.append((d.name, d))
+                elif d.is_dir():
+                    for sub in d.iterdir():
+                        if sub.is_dir():
+                            mounts.append((sub.name, sub))
+        except Exception:
+            pass
+    seen = set()
+    uniq = []
+    for label, p in mounts:
+        rp = str(p.resolve())
+        if rp not in seen:
+            seen.add(rp)
+            uniq.append((label, p))
+    return uniq
+
+
+def icon_for_path(p: Path) -> str:
+    if p.is_dir():
+        return "folder"
+    mime, _ = mimetypes.guess_type(str(p))
+    if not mime:
+        return "text-x-generic"
+    if mime.startswith("image/"):
+        return "image-x-generic"
+    if mime.startswith("video/"):
+        return "video-x-generic"
+    if mime.startswith("audio/"):
+        return "audio-x-generic"
+    if mime == "application/pdf":
+        return "application-pdf"
+    if mime in ("application/zip", "application/x-tar", "application/gzip", "application/x-7z-compressed"):
+        return "package-x-generic"
+    return "text-x-generic"
+
+
+class FileTab(Gtk.Box):
+    def __init__(self, app, start_path: Path):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.app = app
+        self.current_path = start_path
+        self.history: list[Path] = [start_path]
+        self.hist_idx = 0
+        self.show_hidden = False
+        self.search_query = ""
+
+        # Store: icon_name, name, size_str, type_str, modified_str, full_path, is_dir
+        self.store = Gtk.ListStore(str, str, str, str, str, str, bool)
+        self.tree = Gtk.TreeView(model=self.store)
+        self.tree.set_headers_visible(True)
+        self.tree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.tree.set_rubber_banding(True)
+
+        # Name column with icon
+        col_name = Gtk.TreeViewColumn("Name")
+        col_name.set_resizable(True)
+        col_name.set_expand(True)
+        col_name.set_sort_column_id(1)
+        cr_icon = Gtk.CellRendererPixbuf()
+        cr_text = Gtk.CellRendererText()
+        cr_text.set_property("ellipsize", Pango.EllipsizeMode.MIDDLE)
+        col_name.pack_start(cr_icon, False)
+        col_name.pack_start(cr_text, True)
+        col_name.add_attribute(cr_icon, "icon-name", 0)
+        col_name.add_attribute(cr_text, "text", 1)
+        self.tree.append_column(col_name)
+
+        for title, idx, width in [("Size", 2, 90), ("Type", 3, 95), ("Modified", 4, 150)]:
+            col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=idx)
+            col.set_fixed_width(width)
+            col.set_resizable(True)
+            col.set_sort_column_id(idx)
+            self.tree.append_column(col)
+
+        self.tree.connect("row-activated", self._on_row_activated)
+        self.tree.connect("button-press-event", self._on_button_press)
+        self.tree.get_selection().connect("changed", lambda *_: self.app.update_preview(self.selected_paths()))
+
+        # Drag and drop (source + dest)
+        targets = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
+        self.tree.enable_model_drag_source(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.tree.enable_model_drag_dest(targets, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.tree.connect("drag-data-get", self._on_drag_get)
+        self.tree.connect("drag-data-received", self._on_drag_received)
+
+        sc = Gtk.ScrolledWindow()
+        sc.add(self.tree)
+        self.pack_start(sc, True, True, 0)
+
+        self.refresh()
+
+    def navigate(self, path: Path, push_history: bool = True):
+        if not path.exists() or not path.is_dir():
+            self.app.notify_error(f"Cannot open folder: {path}")
+            return
+        self.current_path = path.resolve()
+        self.search_query = ""
+        if push_history:
+            self.history = self.history[: self.hist_idx + 1]
+            self.history.append(self.current_path)
+            self.hist_idx = len(self.history) - 1
+        self.refresh()
+        self.app.sync_tab_header(self)
+
+    def go_back(self):
+        if self.hist_idx > 0:
+            self.hist_idx -= 1
+            self.navigate(self.history[self.hist_idx], push_history=False)
+
+    def go_forward(self):
+        if self.hist_idx < len(self.history) - 1:
+            self.hist_idx += 1
+            self.navigate(self.history[self.hist_idx], push_history=False)
+
+    def go_up(self):
+        parent = self.current_path.parent
+        if parent != self.current_path:
+            self.navigate(parent)
+
+    def refresh(self):
+        self.store.clear()
+        q = self.search_query.strip().lower()
+        entries = []
+        try:
+            if q:
+                for dirpath, dirnames, filenames in os.walk(self.current_path):
+                    if not self.show_hidden:
+                        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                    for name in dirnames + filenames:
+                        if not self.show_hidden and name.startswith("."):
+                            continue
+                        if q in name.lower():
+                            entries.append(Path(dirpath) / name)
+                            if len(entries) >= 300:
+                                break
+                    if len(entries) >= 300:
+                        break
+            else:
+                entries = [p for p in self.current_path.iterdir() if self.show_hidden or not p.name.startswith(".")]
+        except PermissionError:
+            self.app.set_status(f"Permission denied: {self.current_path}")
+            return
+        except Exception as exc:
+            self.app.set_status(f"Error: {exc}")
+            return
+
+        entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
+        for p in entries:
+            try:
+                st = p.lstat()
+                is_dir = p.is_dir()
+                size_str = "—" if is_dir else human_size(st.st_size)
+                type_str = "Folder" if is_dir else (p.suffix.lstrip(".").upper() or "File")
+                mtime = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+                self.store.append([icon_for_path(p), p.name, size_str, type_str, mtime, str(p), is_dir])
+            except Exception:
+                continue
+        self.app.set_status(f"{len(entries)} items · {self.current_path}")
+
+    def selected_paths(self) -> list[Path]:
+        model, rows = self.tree.get_selection().get_selected_rows()
+        return [Path(model[r][5]) for r in rows]
+
+    def _on_row_activated(self, tv, path, col):
+        row = self.store[path]
+        target = Path(row[5])
+        if target.is_dir():
+            self.navigate(target)
+        else:
+            launch_app(f'xdg-open "{target}"')
+
+    def _on_button_press(self, tv, event):
+        if event.button == 3:
+            self.app.show_context_menu(self, event)
+            return True
+        return False
+
+    def _on_drag_get(self, widget, context, data, info, time):
+        uris = [p.as_uri() for p in self.selected_paths()]
+        if uris:
+            data.set_uris(uris)
+
+    def _on_drag_received(self, widget, context, x, y, data, info, time):
+        uris = data.get_uris()
+        if not uris:
+            context.finish(False, False, time)
+            return
+        move = context.get_selected_action() == Gdk.DragAction.MOVE
+        for uri in uris:
+            src = Path(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
+            if not src.exists():
+                continue
+            dst = self.current_path / src.name
+            if dst == src:
+                continue
+            try:
+                if move:
+                    shutil.move(str(src), str(dst))
+                else:
+                    if src.is_dir():
+                        shutil.copytree(src, dst)
+                    else:
+                        shutil.copy2(src, dst)
+            except Exception as exc:
+                self.app.notify_error(f"Transfer failed: {exc}")
+        self.refresh()
+        context.finish(True, move, time)
+
+
+class SanOSFilesWindow(Gtk.Window):
+    def __init__(self, initial_path: Path):
+        super().__init__(title="SanOS Files")
+        self.set_default_size(1060, 640)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-files")
+
+        self.clipboard_paths: list[Path] = []
+        self.clipboard_cut = False
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        # Toolbar
+        tb = Gtk.Box(spacing=6)
+        tb.set_border_width(8)
+        for icon, tip, cb in [
+            ("go-previous-symbolic", "Back", lambda: self.cur_tab().go_back()),
+            ("go-next-symbolic", "Forward", lambda: self.cur_tab().go_forward()),
+            ("go-up-symbolic", "Up", lambda: self.cur_tab().go_up()),
+            ("view-refresh-symbolic", "Refresh", lambda: self.cur_tab().refresh()),
+            ("tab-new-symbolic", "New Tab", lambda: self.add_tab(self.cur_tab().current_path)),
+        ]:
+            b = Gtk.Button()
+            b.set_tooltip_text(tip)
+            b.get_style_context().add_class("flat")
+            b.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU))
+            b.connect("clicked", lambda _, f=cb: f())
+            tb.pack_start(b, False, False, 0)
+
+        self.path_entry = Gtk.Entry()
+        self.path_entry.connect("activate", self._on_path_enter)
+        tb.pack_start(self.path_entry, True, True, 4)
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Search folder...")
+        self.search_entry.set_width_chars(18)
+        self.search_entry.connect("search-changed", self._on_search)
+        tb.pack_start(self.search_entry, False, False, 0)
+
+        hid_btn = Gtk.ToggleButton(label="Hidden")
+        hid_btn.set_tooltip_text("Show hidden files (Ctrl+H)")
+        hid_btn.connect("toggled", self._on_toggle_hidden)
+        tb.pack_start(hid_btn, False, False, 0)
+        root.pack_start(tb, False, False, 0)
+        root.pack_start(Gtk.Separator(), False, False, 0)
+
+        # Main 3-pane layout: Sidebar | Tabbed File List | Preview Pane
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        root.pack_start(paned, True, True, 0)
+
+        # Sidebar
+        side_scroll = Gtk.ScrolledWindow()
+        side_scroll.set_size_request(190, -1)
+        side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.sidebar = Gtk.ListBox()
+        self.sidebar.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self._populate_sidebar()
+        side_scroll.add(self.sidebar)
+        paned.pack1(side_scroll, False, False)
+
+        # Right side: Notebook + Preview
+        right_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        paned.pack2(right_paned, True, True)
+
+        self.notebook = Gtk.Notebook()
+        self.notebook.set_scrollable(True)
+        self.notebook.connect("switch-page", lambda nb, page, idx: self.sync_tab_header(page))
+        right_paned.pack1(self.notebook, True, True)
+
+        # Preview Pane
+        prev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        prev_box.set_size_request(210, -1)
+        prev_box.set_border_width(12)
+        ph = Gtk.Label(xalign=0)
+        ph.set_markup("<b>Preview</b>")
+        prev_box.pack_start(ph, False, False, 0)
+        self.prev_img = Gtk.Image()
+        prev_box.pack_start(self.prev_img, False, False, 0)
+        self.prev_text = Gtk.Label(xalign=0, yalign=0)
+        self.prev_text.set_line_wrap(True)
+        self.prev_text.set_max_width_chars(24)
+        self.prev_text.set_selectable(True)
+        prev_sc = Gtk.ScrolledWindow()
+        prev_sc.add(self.prev_text)
+        prev_box.pack_start(prev_sc, True, True, 0)
+        right_paned.pack2(prev_box, False, False)
+
+        # Status bar
+        self.status_lbl = Gtk.Label(xalign=0)
+        self.status_lbl.set_margin_start(10)
+        self.status_lbl.set_margin_top(4)
+        self.status_lbl.set_margin_bottom(4)
+        root.pack_start(Gtk.Separator(), False, False, 0)
+        root.pack_start(self.status_lbl, False, False, 0)
+
+        self.add_tab(initial_path)
+        self.connect("key-press-event", self._on_key)
+
+    def _populate_sidebar(self):
+        home = Path.home()
+        places = [
+            ("Home", "user-home", home),
+            ("Desktop", "user-desktop", home / "Desktop"),
+            ("Downloads", "folder-download", home / "Downloads"),
+            ("Documents", "folder-documents", home / "Documents"),
+            ("Pictures", "folder-pictures", home / "Pictures"),
+            ("Music", "folder-music", home / "Music"),
+            ("Videos", "folder-videos", home / "Videos"),
+            ("Internal Storage", "drive-harddisk", Path("/")),
+            ("Trash", "user-trash", home / ".local/share/Trash/files"),
+        ]
+        for label, icon, path in places:
+            path_obj = path
+            if not path_obj.exists() and path_obj != Path("/"):
+                try:
+                    path_obj.mkdir(parents=True, exist_ok=True)
+                except Exception:
+                    continue
+            self._add_sidebar_item(label, icon, path_obj)
+
+        usb = detect_usb_mounts()
+        if usb:
+            sep = Gtk.ListBoxRow()
+            sep.set_selectable(False)
+            sl = Gtk.Label(xalign=0)
+            sl.set_markup("<small><b>External Drives</b></small>")
+            sl.set_margin_top(8)
+            sl.set_margin_start(8)
+            sep.add(sl)
+            self.sidebar.add(sep)
+            for label, path in usb:
+                self._add_sidebar_item(label, "drive-removable-media-usb", path)
+
+        self.sidebar.connect("row-activated", self._on_sidebar_row)
+
+    def _add_sidebar_item(self, label: str, icon: str, path: Path):
+        row = Gtk.ListBoxRow()
+        row.target_path = path
+        hb = Gtk.Box(spacing=8)
+        hb.set_margin_start(8)
+        hb.set_margin_end(8)
+        hb.set_margin_top(5)
+        hb.set_margin_bottom(5)
+        hb.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+        hb.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+        row.add(hb)
+        self.sidebar.add(row)
+
+    def _on_sidebar_row(self, lb, row):
+        p = getattr(row, "target_path", None)
+        if p:
+            self.cur_tab().navigate(p)
+
+    def add_tab(self, path: Path):
+        tab = FileTab(self, path)
+        hdr = Gtk.Box(spacing=6)
+        lbl = Gtk.Label(label=path.name or "/")
+        tab.tab_label = lbl
+        close_btn = Gtk.Button()
+        close_btn.get_style_context().add_class("flat")
+        close_btn.add(Gtk.Image.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU))
+        close_btn.connect("clicked", lambda *_: self.close_tab(tab))
+        hdr.pack_start(lbl, False, False, 0)
+        hdr.pack_start(close_btn, False, False, 0)
+        hdr.show_all()
+        idx = self.notebook.append_page(tab, hdr)
+        tab.show_all()
+        self.notebook.set_current_page(idx)
+        self.sync_tab_header(tab)
+
+    def close_tab(self, tab: FileTab):
+        if self.notebook.get_n_pages() <= 1:
+            return
+        idx = self.notebook.page_num(tab)
+        if idx >= 0:
+            self.notebook.remove_page(idx)
+
+    def cur_tab(self) -> FileTab:
+        return self.notebook.get_nth_page(self.notebook.get_current_page())
+
+    def sync_tab_header(self, tab: FileTab):
+        if not tab:
+            return
+        self.path_entry.set_text(str(tab.current_path))
+        tab.tab_label.set_text(tab.current_path.name or "/")
+        self.set_title(f"{tab.current_path.name or '/'} — SanOS Files")
+
+    def set_status(self, text: str):
+        self.status_lbl.set_text(text)
+
+    def notify_error(self, msg: str):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.OK,
+            text=msg,
+        )
+        dlg.run()
+        dlg.destroy()
+
+    def _on_path_enter(self, entry):
+        self.cur_tab().navigate(Path(os.path.expanduser(entry.get_text().strip())))
+
+    def _on_search(self, entry):
+        tab = self.cur_tab()
+        tab.search_query = entry.get_text()
+        tab.refresh()
+
+    def _on_toggle_hidden(self, btn):
+        tab = self.cur_tab()
+        tab.show_hidden = btn.get_active()
+        tab.refresh()
+
+    def _on_key(self, win, event):
+        ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and event.keyval == Gdk.KEY_t:
+            self.add_tab(self.cur_tab().current_path)
+            return True
+        if ctrl and event.keyval == Gdk.KEY_h:
+            tab = self.cur_tab()
+            tab.show_hidden = not tab.show_hidden
+            tab.refresh()
+            return True
+        if event.keyval == Gdk.KEY_F5:
+            self.cur_tab().refresh()
+            return True
+        if event.keyval == Gdk.KEY_Delete:
+            self._action_delete(self.cur_tab())
+            return True
+        return False
+
+    def update_preview(self, paths: list[Path]):
+        self.prev_img.clear()
+        if not paths:
+            self.prev_text.set_text("Select a file to preview.")
+            return
+        p = paths[0]
+        if len(paths) > 1:
+            self.prev_text.set_text(f"{len(paths)} items selected")
+            return
+        try:
+            st = p.lstat()
+            info = [
+                f"Name: {p.name}",
+                f"Type: {'Folder' if p.is_dir() else (mimetypes.guess_type(str(p))[0] or 'Unknown')}",
+                f"Size: {'—' if p.is_dir() else human_size(st.st_size)}",
+                f"Perms: {oct(stat.S_IMODE(st.st_mode))[2:]}",
+            ]
+            mime, _ = mimetypes.guess_type(str(p))
+            if p.is_file() and mime and mime.startswith("image/"):
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(p), 185, 185, True)
+                self.prev_img.set_from_pixbuf(pb)
+            elif p.is_file() and (mime and mime.startswith("text/") or p.suffix in (".py", ".sh", ".md", ".json", ".xml", ".txt", ".conf", ".css", ".log")):
+                snippet = p.read_text(encoding="utf-8", errors="replace")[:500]
+                info.append("\n--- Snippet ---\n" + snippet)
+            self.prev_text.set_text("\n".join(info))
+        except Exception as exc:
+            self.prev_text.set_text(str(exc))
+
+    def show_context_menu(self, tab: FileTab, event):
+        sel = tab.selected_paths()
+        menu = Gtk.Menu()
+
+        def add(label, cb):
+            mi = Gtk.MenuItem(label=label)
+            mi.connect("activate", lambda *_: cb())
+            menu.append(mi)
+
+        if sel:
+            p = sel[0]
+            add("Open", lambda: tab.navigate(p) if p.is_dir() else launch_app(f'xdg-open "{p}"'))
+            add("Open Terminal Here", lambda: launch_app(f'xfce4-terminal --working-directory="{p if p.is_dir() else tab.current_path}"'))
+            menu.append(Gtk.SeparatorMenuItem())
+            add("Cut", lambda: self._clip(sel, cut=True))
+            add("Copy", lambda: self._clip(sel, cut=False))
+            add("Rename", lambda: self._action_rename(tab, p))
+            add("Compress to ZIP", lambda: self._action_zip(tab, sel))
+            if p.suffix.lower() == ".zip":
+                add("Extract ZIP Here", lambda: self._action_unzip(tab, p))
+            menu.append(Gtk.SeparatorMenuItem())
+            add("Move to Trash / Delete", lambda: self._action_delete(tab))
+            add("Properties", lambda: self._action_properties(tab, p))
+        else:
+            add("New Folder", lambda: self._action_new_item(tab, is_dir=True))
+            add("New Text File", lambda: self._action_new_item(tab, is_dir=False))
+            if self.clipboard_paths:
+                add("Paste", lambda: self._action_paste(tab))
+            add("Open Terminal Here", lambda: launch_app(f'xfce4-terminal --working-directory="{tab.current_path}"'))
+            add("Refresh", tab.refresh)
+
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def _clip(self, paths: list[Path], cut: bool):
+        self.clipboard_paths = list(paths)
+        self.clipboard_cut = cut
+        self.set_status(f"{'Cut' if cut else 'Copied'} {len(paths)} item(s)")
+
+    def _action_paste(self, tab: FileTab):
+        for src in self.clipboard_paths:
+            dst = tab.current_path / src.name
+            if dst.exists():
+                dst = tab.current_path / f"{src.stem} (copy){src.suffix}"
+            try:
+                if self.clipboard_cut:
+                    shutil.move(str(src), str(dst))
+                elif src.is_dir():
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copy2(src, dst)
+            except Exception as exc:
+                self.notify_error(str(exc))
+        if self.clipboard_cut:
+            self.clipboard_paths = []
+        tab.refresh()
+
+    def _prompt_text(self, title: str, initial: str = "") -> str | None:
+        dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        entry = Gtk.Entry(text=initial)
+        entry.set_margin_start(12)
+        entry.set_margin_end(12)
+        entry.set_margin_top(12)
+        entry.set_margin_bottom(12)
+        dlg.get_content_area().add(entry)
+        dlg.show_all()
+        resp = dlg.run()
+        val = entry.get_text().strip()
+        dlg.destroy()
+        return val if resp == Gtk.ResponseType.OK and val else None
+
+    def _action_new_item(self, tab: FileTab, is_dir: bool):
+        name = self._prompt_text("New Folder" if is_dir else "New File", "New Folder" if is_dir else "untitled.txt")
+        if not name:
+            return
+        target = tab.current_path / name
+        try:
+            if is_dir:
+                target.mkdir(parents=False, exist_ok=False)
+            else:
+                target.touch(exist_ok=False)
+            tab.refresh()
+        except Exception as exc:
+            self.notify_error(str(exc))
+
+    def _action_rename(self, tab: FileTab, p: Path):
+        new_name = self._prompt_text("Rename", p.name)
+        if not new_name or new_name == p.name:
+            return
+        try:
+            p.rename(p.parent / new_name)
+            tab.refresh()
+        except Exception as exc:
+            self.notify_error(str(exc))
+
+    def _action_delete(self, tab: FileTab):
+        sel = tab.selected_paths()
+        if not sel:
+            return
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=f"Move {len(sel)} item(s) to Trash?",
+        )
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.YES:
+            return
+        for p in sel:
+            try:
+                gf = Gio.File.new_for_path(str(p))
+                gf.trash(None)
+            except Exception:
+                # Fallback to permanent confirm delete if trash unavailable
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=False)
+                else:
+                    p.unlink()
+        tab.refresh()
+
+    def _action_zip(self, tab: FileTab, paths: list[Path]):
+        out_name = f"{paths[0].stem}.zip" if len(paths) == 1 else "archive.zip"
+        name = self._prompt_text("Create ZIP Archive", out_name)
+        if not name:
+            return
+        if not name.endswith(".zip"):
+            name += ".zip"
+        dest = tab.current_path / name
+        try:
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+                for p in paths:
+                    if p.is_dir():
+                        for dp, _, fns in os.walk(p):
+                            for fn in fns:
+                                full = Path(dp) / fn
+                                zf.write(full, full.relative_to(p.parent))
+                    else:
+                        zf.write(p, p.name)
+            tab.refresh()
+        except Exception as exc:
+            self.notify_error(str(exc))
+
+    def _action_unzip(self, tab: FileTab, p: Path):
+        dest = tab.current_path / p.stem
+        try:
+            dest.mkdir(exist_ok=True)
+            with zipfile.ZipFile(p, "r") as zf:
+                # Guard against Zip Slip path traversal
+                dest_resolved = dest.resolve()
+                for member in zf.namelist():
+                    target = (dest / member).resolve()
+                    if not str(target).startswith(str(dest_resolved)):
+                        raise ValueError(f"Unsafe archive entry blocked: {member}")
+                zf.extractall(dest)
+            tab.refresh()
+        except Exception as exc:
+            self.notify_error(str(exc))
+
+    def _action_properties(self, tab: FileTab, p: Path):
+        try:
+            st = p.lstat()
+        except Exception as exc:
+            self.notify_error(str(exc))
+            return
+        dlg = Gtk.Dialog(title=f"Properties — {p.name}", transient_for=self, modal=True)
+        dlg.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE, "Apply Permissions", Gtk.ResponseType.APPLY)
+        area = dlg.get_content_area()
+        area.set_border_width(14)
+        area.set_spacing(8)
+        for line in [
+            f"Path: {p}",
+            f"Size: {'Folder' if p.is_dir() else human_size(st.st_size)}",
+            f"Owner UID/GID: {st.st_uid}:{st.st_gid}",
+            f"Modified: {datetime.datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')}",
+        ]:
+            area.add(Gtk.Label(label=line, xalign=0))
+
+        mode_entry = Gtk.Entry(text=oct(stat.S_IMODE(st.st_mode))[2:])
+        hb = Gtk.Box(spacing=8)
+        hb.pack_start(Gtk.Label(label="Permissions (octal):"), False, False, 0)
+        hb.pack_start(mode_entry, True, True, 0)
+        area.add(hb)
+
+        dlg.show_all()
+        resp = dlg.run()
+        if resp == Gtk.ResponseType.APPLY:
+            try:
+                os.chmod(p, int(mode_entry.get_text().strip(), 8))
+            except Exception as exc:
+                self.notify_error(f"chmod failed: {exc}")
+        dlg.destroy()
+
+
+def main():
+    apply_gtk_theme()
+    start = Path(sys.argv[1]) if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else Path.home()
+    win = SanOSFilesWindow(start)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

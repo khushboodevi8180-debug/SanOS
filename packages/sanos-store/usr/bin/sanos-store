@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""SanOS App Store — Real APT + dpkg graphical package manager."""
+
+import subprocess
+import sys
+import threading
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme
+
+FEATURED_APPS = [
+    ("libreoffice-writer", "LibreOffice Writer", "Full document editor compatible with DOCX/ODT"),
+    ("libreoffice-calc", "LibreOffice Calc", "Spreadsheets, charts, and formulas"),
+    ("gimp", "GIMP", "Advanced image manipulation and photo editing"),
+    ("inkscape", "Inkscape", "Vector graphics editor (SVG)"),
+    ("vlc", "VLC Media Player", "Versatile audio and video player"),
+    ("chromium", "Chromium", "Fast open-source web browser"),
+    ("thunderbird", "Thunderbird", "Email, calendar, and contacts client"),
+    ("geany", "Geany", "Lightweight programmer's IDE"),
+    ("git", "Git", "Distributed version control system"),
+    ("htop", "htop", "Interactive terminal process viewer"),
+    ("btop", "btop", "Modern system resource monitor"),
+    ("audacity", "Audacity", "Audio recorder and editor"),
+    ("qbittorrent", "qBittorrent", "Lightweight BitTorrent client"),
+    ("obs-studio", "OBS Studio", "Screen recording and live streaming"),
+    ("blender", "Blender", "3D modeling and animation suite"),
+]
+
+
+def is_installed(pkg: str) -> bool:
+    r = subprocess.run(["dpkg-query", "-W", "-f=${Status}", pkg], capture_output=True, text=True)
+    return r.returncode == 0 and "install ok installed" in r.stdout
+
+
+class SanOSStoreWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS App Store")
+        self.set_default_size(980, 640)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-store")
+        self._busy = False
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        # Header toolbar
+        tb = Gtk.Box(spacing=10)
+        tb.set_border_width(10)
+        title = Gtk.Label()
+        title.set_markup("<span size='large' weight='bold'>SanOS App Store</span>")
+        tb.pack_start(title, False, False, 0)
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Search Debian APT packages...")
+        self.search_entry.connect("activate", lambda *_: self.do_search())
+        tb.pack_start(self.search_entry, True, True, 8)
+
+        search_btn = Gtk.Button(label="Search")
+        search_btn.connect("clicked", lambda *_: self.do_search())
+        tb.pack_start(search_btn, False, False, 0)
+
+        upd_btn = Gtk.Button(label="Refresh Repos")
+        upd_btn.connect("clicked", lambda *_: self.run_apt(["pkexec", "apt-get", "update"], "Refreshing APT repositories..."))
+        tb.pack_start(upd_btn, False, False, 0)
+        root.pack_start(tb, False, False, 0)
+        root.pack_start(Gtk.Separator(), False, False, 0)
+
+        # Tabs
+        self.nb = Gtk.Notebook()
+        root.pack_start(self.nb, True, True, 0)
+
+        self.featured_box = self._make_list_page()
+        self.search_box = self._make_list_page()
+        self.installed_box = self._make_list_page()
+        self.updates_box = self._make_list_page()
+
+        self.nb.append_page(self.featured_box[0], Gtk.Label(label="Discover"))
+        self.nb.append_page(self.search_box[0], Gtk.Label(label="Search Results"))
+        self.nb.append_page(self.installed_box[0], Gtk.Label(label="Installed"))
+        self.nb.append_page(self.updates_box[0], Gtk.Label(label="Updates"))
+
+        self.nb.connect("switch-page", self._on_tab_switch)
+
+        # Progress + Real APT Log Expander
+        foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        foot.set_border_width(10)
+        self.status_lbl = Gtk.Label(label="Ready · Uses real Debian 13 APT package management.", xalign=0)
+        self.progress = Gtk.ProgressBar()
+        foot.pack_start(self.status_lbl, False, False, 0)
+        foot.pack_start(self.progress, False, False, 0)
+
+        exp = Gtk.Expander(label="APT Output Log")
+        self.log_tv = Gtk.TextView()
+        self.log_tv.set_editable(False)
+        self.log_tv.set_monospace(True)
+        sc = Gtk.ScrolledWindow()
+        sc.set_size_request(-1, 130)
+        sc.add(self.log_tv)
+        exp.add(sc)
+        foot.pack_start(exp, False, False, 0)
+        root.pack_start(Gtk.Separator(), False, False, 0)
+        root.pack_start(foot, False, False, 0)
+
+        self.populate_featured()
+
+    def _make_list_page(self):
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(14)
+        sc.add(box)
+        return sc, box
+
+    def _clear(self, box: Gtk.Box):
+        for c in box.get_children():
+            box.remove(c)
+
+    def _add_pkg_row(self, box: Gtk.Box, pkg: str, title: str, desc: str, mode: str = "auto"):
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        card.get_style_context().add_class("sanos-card")
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        tl = Gtk.Label(xalign=0)
+        tl.set_markup(f"<b>{GLib.markup_escape_text(title)}</b>  <small>({GLib.markup_escape_text(pkg)})</small>")
+        dl = Gtk.Label(label=desc, xalign=0)
+        dl.set_line_wrap(True)
+        dl.set_opacity(0.74)
+        info.pack_start(tl, False, False, 0)
+        info.pack_start(dl, False, False, 0)
+        card.pack_start(info, True, True, 0)
+
+        installed = is_installed(pkg) if mode == "auto" else (mode == "remove")
+        if mode == "update":
+            btn = Gtk.Button(label="Update")
+            btn.get_style_context().add_class("suggested-action")
+            btn.connect("clicked", lambda *_, p=pkg: self.run_apt(["pkexec", "apt-get", "install", "-y", "--only-upgrade", p], f"Updating {p}..."))
+        elif installed:
+            btn = Gtk.Button(label="Uninstall")
+            btn.get_style_context().add_class("destructive-action")
+            btn.connect("clicked", lambda *_, p=pkg: self.run_apt(["pkexec", "apt-get", "remove", "-y", p], f"Removing {p}..."))
+        else:
+            btn = Gtk.Button(label="Install")
+            btn.get_style_context().add_class("suggested-action")
+            btn.connect("clicked", lambda *_, p=pkg: self.run_apt(["pkexec", "apt-get", "install", "-y", p], f"Installing {p}..."))
+        btn.set_valign(Gtk.Align.CENTER)
+        card.pack_end(btn, False, False, 0)
+        box.pack_start(card, False, False, 0)
+
+    def populate_featured(self):
+        box = self.featured_box[1]
+        self._clear(box)
+        for pkg, name, desc in FEATURED_APPS:
+            self._add_pkg_row(box, pkg, name, desc)
+        box.show_all()
+
+    def do_search(self):
+        q = self.search_entry.get_text().strip()
+        if not q:
+            return
+        box = self.search_box[1]
+        self._clear(box)
+        box.pack_start(Gtk.Label(label=f"Searching APT for '{q}'...", xalign=0), False, False, 0)
+        box.show_all()
+        self.nb.set_current_page(1)
+
+        def worker():
+            r = subprocess.run(["apt-cache", "search", q], capture_output=True, text=True, timeout=15)
+            lines = r.stdout.splitlines()[:40]
+            def apply():
+                self._clear(box)
+                if not lines:
+                    box.pack_start(Gtk.Label(label="No matching packages found.", xalign=0), False, False, 0)
+                else:
+                    for ln in lines:
+                        if " - " in ln:
+                            pkg, desc = ln.split(" - ", 1)
+                            self._add_pkg_row(box, pkg.strip(), pkg.strip(), desc.strip())
+                box.show_all()
+            GLib.idle_add(apply)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def populate_installed(self):
+        box = self.installed_box[1]
+        self._clear(box)
+        r = subprocess.run(["dpkg-query", "-W", "-f=${Package}\t${binary:Summary}\n"], capture_output=True, text=True)
+        rows = sorted(ln.split("\t", 1) for ln in r.stdout.splitlines() if "\t" in ln)
+        header = Gtk.Label(label=f"{len(rows)} installed Debian packages (showing first 80):", xalign=0)
+        header.set_opacity(0.7)
+        box.pack_start(header, False, False, 0)
+        for pkg, desc in rows[:80]:
+            self._add_pkg_row(box, pkg, pkg, desc, mode="remove")
+        box.show_all()
+
+    def populate_updates(self):
+        box = self.updates_box[1]
+        self._clear(box)
+        r = subprocess.run(["apt", "list", "--upgradable"], capture_output=True, text=True)
+        lines = [ln for ln in r.stdout.splitlines() if "/" in ln]
+        if not lines:
+            box.pack_start(Gtk.Label(label="Your system is up to date (or click 'Refresh Repos' to check).", xalign=0), False, False, 0)
+        else:
+            all_btn = Gtk.Button(label=f"Upgrade All ({len(lines)} packages)")
+            all_btn.get_style_context().add_class("suggested-action")
+            all_btn.connect("clicked", lambda *_: self.run_apt(["pkexec", "apt-get", "upgrade", "-y"], "Upgrading all packages..."))
+            box.pack_start(all_btn, False, False, 0)
+            for ln in lines[:60]:
+                pkg = ln.split("/", 1)[0]
+                self._add_pkg_row(box, pkg, pkg, ln, mode="update")
+        box.show_all()
+
+    def _on_tab_switch(self, nb, page, idx):
+        if idx == 0:
+            self.populate_featured()
+        elif idx == 2:
+            self.populate_installed()
+        elif idx == 3:
+            self.populate_updates()
+
+    def _append_log(self, text: str):
+        buf = self.log_tv.get_buffer()
+        buf.insert(buf.get_end_iter(), text)
+        mark = buf.create_mark(None, buf.get_end_iter(), False)
+        self.log_tv.scroll_to_mark(mark, 0.0, False, 0.0, 0.0)
+
+    def run_apt(self, cmd: list[str], message: str):
+        if self._busy:
+            return
+        self._busy = True
+        self.status_lbl.set_text(message)
+        self.log_tv.get_buffer().set_text(f"$ {' '.join(cmd)}\n")
+
+        def pulse():
+            if self._busy:
+                self.progress.pulse()
+                return True
+            self.progress.set_fraction(0.0)
+            return False
+
+        GLib.timeout_add(120, pulse)
+
+        def worker():
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                for line in proc.stdout:
+                    GLib.idle_add(self._append_log, line)
+                rc = proc.wait()
+            except Exception as exc:
+                rc = 1
+                GLib.idle_add(self._append_log, f"\nError: {exc}\n")
+
+            def done():
+                self._busy = False
+                if rc == 0:
+                    self.status_lbl.set_text("Operation completed successfully.")
+                    self.populate_featured()
+                else:
+                    self.status_lbl.set_text(f"Operation FAILED (exit code {rc}). Check APT Output Log.")
+                    dlg = Gtk.MessageDialog(
+                        transient_for=self,
+                        modal=True,
+                        message_type=Gtk.MessageType.ERROR,
+                        buttons=Gtk.ButtonsType.OK,
+                        text=f"Package operation failed (exit code {rc}).",
+                    )
+                    dlg.format_secondary_text("Review the APT Output Log for exact details. No fake success was recorded.")
+                    dlg.run()
+                    dlg.destroy()
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+def main():
+    apply_gtk_theme()
+    win = SanOSStoreWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

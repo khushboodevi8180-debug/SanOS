@@ -1,0 +1,170 @@
+/* SanOS Fluent Light GTK3 Theme */
+@define-color sanos_accent #0067c0;
+@define-color sanos_accent_hover #1975c5;
+@define-color sanos_bg #f3f6fb;
+@define-color sanos_surface #ffffff;
+@define-color sanos_surface_2 #edf2f7;
+@define-color sanos_border rgba(15, 23, 42, 0.11);
+@define-color sanos_fg #0f172a;
+@define-color sanos_fg_muted #475569;
+@define-color sanos_danger #dc2626;
+@define-color sanos_success #059669;
+
+* {
+    font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-size: 13px;
+}
+
+window, dialog, messagedialog {
+    background-color: @sanos_bg;
+    color: @sanos_fg;
+}
+
+headerbar, .titlebar {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-bottom: 1px solid @sanos_border;
+    color: @sanos_fg;
+    min-height: 38px;
+    padding: 0 8px;
+}
+
+button {
+    background-color: @sanos_surface;
+    color: @sanos_fg;
+    border: 1px solid @sanos_border;
+    border-radius: 7px;
+    padding: 6px 12px;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button:hover {
+    background-color: #e2e8f0;
+    border-color: rgba(15, 23, 42, 0.22);
+}
+
+button.suggested-action {
+    background-color: @sanos_accent;
+    color: #ffffff;
+    border-color: transparent;
+    font-weight: 600;
+}
+
+button.suggested-action:hover {
+    background-color: @sanos_accent_hover;
+}
+
+button.destructive-action {
+    background-color: @sanos_danger;
+    color: #ffffff;
+    border-color: transparent;
+}
+
+button.flat {
+    background-color: transparent;
+    border-color: transparent;
+}
+
+button.flat:hover {
+    background-color: rgba(15, 23, 42, 0.07);
+}
+
+entry, textview text, spinbutton {
+    background-color: #ffffff;
+    color: @sanos_fg;
+    border: 1px solid @sanos_border;
+    border-radius: 7px;
+    padding: 6px 10px;
+}
+
+entry:focus {
+    border-color: @sanos_accent;
+    box-shadow: 0 0 0 2px rgba(0, 103, 192, 0.20);
+}
+
+list, row, treeview.view, iconview.view {
+    background-color: transparent;
+    color: @sanos_fg;
+}
+
+row:hover {
+    background-color: rgba(15, 23, 42, 0.05);
+}
+
+row:selected, treeview.view:selected, iconview.view:selected {
+    background-color: rgba(0, 103, 192, 0.16);
+    color: #0f172a;
+    border-radius: 6px;
+}
+
+menu, popover, .popup {
+    background-color: rgba(255, 255, 255, 0.96);
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    border-radius: 10px;
+    padding: 6px;
+    color: @sanos_fg;
+}
+
+menuitem {
+    border-radius: 6px;
+    padding: 6px 12px;
+}
+
+menuitem:hover {
+    background-color: rgba(0, 103, 192, 0.14);
+}
+
+switch {
+    border-radius: 12px;
+    background-color: #cbd5e1;
+    border: 1px solid @sanos_border;
+}
+
+switch:checked {
+    background-color: @sanos_accent;
+    border-color: @sanos_accent;
+}
+
+scale trough {
+    background-color: #cbd5e1;
+    border-radius: 4px;
+    min-height: 5px;
+}
+
+scale highlight {
+    background-color: @sanos_accent;
+    border-radius: 4px;
+}
+
+scale slider {
+    background-color: #ffffff;
+    border-radius: 50%;
+    min-width: 14px;
+    min-height: 14px;
+    border: 2px solid @sanos_accent;
+}
+
+.sanos-card {
+    background-color: @sanos_surface;
+    border: 1px solid @sanos_border;
+    border-radius: 12px;
+    padding: 14px;
+}
+
+.sanos-taskbar {
+    background-color: rgba(243, 246, 251, 0.86);
+    border-top: 1px solid rgba(15, 23, 42, 0.10);
+}
+
+.sanos-taskbar.opaque {
+    background-color: #f3f6fb;
+}
+
+.sanos-start-panel {
+    background-color: rgba(250, 252, 255, 0.94);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    border-radius: 14px;
+}
+
+.sanos-start-panel.opaque {
+    background-color: #fafcff;
+}

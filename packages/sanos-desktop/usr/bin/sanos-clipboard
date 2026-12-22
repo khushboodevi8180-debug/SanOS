@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""SanOS Clipboard History Manager (local-only, privacy pause, pin, restore, clear)."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import STATE_DIR, apply_gtk_theme
+
+CLIP_FILE = STATE_DIR / "clipboard.json"
+
+
+def load_clip_data() -> dict:
+    if CLIP_FILE.exists():
+        try:
+            d = json.loads(CLIP_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return {"paused": bool(d.get("paused", False)), "items": list(d.get("items", []))}
+        except Exception:
+            pass
+    return {"paused": False, "items": []}
+
+
+def save_clip_data(data: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    CLIP_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def read_system_clipboard() -> str:
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+        r = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0:
+            return r.stdout
+    if shutil.which("xclip"):
+        r = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0:
+            return r.stdout
+    return ""
+
+
+def write_system_clipboard(text: str) -> None:
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        subprocess.run(["wl-copy"], input=text, text=True, stderr=subprocess.DEVNULL)
+    elif shutil.which("xclip"):
+        subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True, stderr=subprocess.DEVNULL)
+
+
+class ClipboardWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Clipboard History")
+        self.set_default_size(400, 480)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("edit-paste")
+        self.data = load_clip_data()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_border_width(14)
+        self.add(root)
+
+        hdr = Gtk.Box(spacing=8)
+        tl = Gtk.Label(xalign=0)
+        tl.set_markup("<b>Clipboard History</b>")
+        hdr.pack_start(tl, True, True, 0)
+        pause_sw = Gtk.Switch()
+        pause_sw.set_tooltip_text("Pause recording (Privacy mode)")
+        pause_sw.set_active(self.data["paused"])
+        pause_sw.connect("notify::active", self._on_pause)
+        hdr.pack_end(pause_sw, False, False, 0)
+        hdr.pack_end(Gtk.Label(label="Pause"), False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        self.listbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sc.add(self.listbox)
+        root.pack_start(sc, True, True, 0)
+
+        clr = Gtk.Button(label="Clear Unpinned History")
+        clr.connect("clicked", self._on_clear)
+        root.pack_end(clr, False, False, 0)
+
+        self._record_current()
+        self.populate()
+        GLib.timeout_add_seconds(2, self._poll)
+
+    def _poll(self) -> bool:
+        if self._record_current():
+            self.populate()
+        return True
+
+    def _record_current(self) -> bool:
+        if self.data["paused"]:
+            return False
+        try:
+            txt = read_system_clipboard()
+        except Exception:
+            return False
+        if not txt or not txt.strip():
+            return False
+        existing = [x for x in self.data["items"] if x["text"] == txt]
+        if existing and self.data["items"][0]["text"] == txt:
+            return False
+        pinned = existing[0]["pinned"] if existing else False
+        self.data["items"] = [x for x in self.data["items"] if x["text"] != txt]
+        self.data["items"].insert(0, {"text": txt[:4000], "pinned": pinned})
+        self.data["items"] = self.data["items"][:40]
+        save_clip_data(self.data)
+        return True
+
+    def _on_pause(self, sw, _):
+        self.data["paused"] = sw.get_active()
+        save_clip_data(self.data)
+
+    def _on_clear(self, _):
+        self.data["items"] = [x for x in self.data["items"] if x.get("pinned")]
+        save_clip_data(self.data)
+        self.populate()
+
+    def populate(self):
+        for c in self.listbox.get_children():
+            self.listbox.remove(c)
+        if not self.data["items"]:
+            lbl = Gtk.Label(label="Clipboard is empty. Copy text to see history here.")
+            lbl.set_opacity(0.6)
+            self.listbox.pack_start(lbl, False, False, 16)
+        else:
+            for item in self.data["items"]:
+                card = Gtk.Box(spacing=6)
+                card.get_style_context().add_class("sanos-card")
+                preview = item["text"].replace("\n", " ")[:70]
+                b = Gtk.Button(label=preview)
+                b.get_style_context().add_class("flat")
+                b.connect("clicked", lambda _, t=item["text"]: write_system_clipboard(t))
+                card.pack_start(b, True, True, 0)
+
+                pin = Gtk.ToggleButton(label="Pin" if not item.get("pinned") else "Pinned")
+                pin.set_active(bool(item.get("pinned")))
+
+                def toggle_pin(tb, it=item):
+                    it["pinned"] = tb.get_active()
+                    save_clip_data(self.data)
+                    self.populate()
+
+                pin.connect("toggled", toggle_pin)
+                card.pack_end(pin, False, False, 0)
+                self.listbox.pack_start(card, False, False, 0)
+        self.listbox.show_all()
+
+
+def main():
+    apply_gtk_theme()
+    if "--clear" in sys.argv:
+        d = load_clip_data()
+        d["items"] = [x for x in d["items"] if x.get("pinned")]
+        save_clip_data(d)
+        return
+    win = ClipboardWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

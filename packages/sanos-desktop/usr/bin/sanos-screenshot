@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""SanOS Screenshot Utility (Wayland grim+slurp / X11 scrot)."""
+
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GdkPixbuf, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, is_wayland, play_sound
+
+
+def screenshots_dir() -> Path:
+    d = Path.home() / "Pictures" / "Screenshots"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def capture(mode: str, delay: int = 0) -> tuple[bool, str]:
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out = screenshots_dir() / f"SanOS-{ts}.png"
+    if delay > 0:
+        import time
+        time.sleep(delay)
+
+    if is_wayland() and shutil.which("grim"):
+        if mode == "region" and shutil.which("slurp"):
+            geom = subprocess.run(["slurp"], capture_output=True, text=True)
+            if geom.returncode != 0 or not geom.stdout.strip():
+                return False, "Selection canceled."
+            cmd = ["grim", "-g", geom.stdout.strip(), str(out)]
+        else:
+            cmd = ["grim", str(out)]
+    elif shutil.which("scrot"):
+        cmd = ["scrot", "-s", str(out)] if mode == "region" else ["scrot", str(out)]
+    else:
+        return False, "No screenshot backend available (install grim+slurp or scrot)."
+
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not out.exists():
+        return False, res.stderr.strip() or "Screenshot failed."
+
+    play_sound("screenshot")
+    # Copy to clipboard if tool present
+    try:
+        if is_wayland() and shutil.which("wl-copy"):
+            with open(out, "rb") as f:
+                subprocess.run(["wl-copy", "-t", "image/png"], stdin=f, stderr=subprocess.DEVNULL)
+        elif shutil.which("xclip"):
+            subprocess.run(
+                ["xclip", "-selection", "clipboard", "-t", "image/png", "-i", str(out)],
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception:
+        pass
+    return True, str(out)
+
+
+class ScreenshotWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS Screenshot")
+        self.set_default_size(460, 310)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_border_width(18)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.add(vbox)
+
+        title = Gtk.Label(xalign=0)
+        title.set_markup("<span size='large' weight='bold'>Capture Screen</span>")
+        vbox.pack_start(title, False, False, 0)
+
+        row = Gtk.Box(spacing=10)
+        btn_full = Gtk.Button(label="Full Screen")
+        btn_full.get_style_context().add_class("suggested-action")
+        btn_full.connect("clicked", lambda *_: self.do_capture("full"))
+        btn_region = Gtk.Button(label="Select Region")
+        btn_region.connect("clicked", lambda *_: self.do_capture("region"))
+        row.pack_start(btn_full, True, True, 0)
+        row.pack_start(btn_region, True, True, 0)
+        vbox.pack_start(row, False, False, 0)
+
+        delay_row = Gtk.Box(spacing=10)
+        delay_row.pack_start(Gtk.Label(label="Delay (seconds):", xalign=0), False, False, 0)
+        self.delay_spin = Gtk.SpinButton.new_with_range(0, 10, 1)
+        delay_row.pack_start(self.delay_spin, False, False, 0)
+        vbox.pack_start(delay_row, False, False, 0)
+
+        self.preview = Gtk.Image()
+        self.preview.set_size_request(-1, 130)
+        vbox.pack_start(self.preview, True, True, 0)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        self.status.set_text(f"Saved screenshots go to {screenshots_dir()}")
+        vbox.pack_start(self.status, False, False, 0)
+
+    def do_capture(self, mode: str):
+        delay = int(self.delay_spin.get_value())
+        self.hide()
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        GLib.timeout_add(200, self._run_capture, mode, delay)
+
+    def _run_capture(self, mode: str, delay: int):
+        ok, info = capture(mode, delay)
+        self.show_all()
+        if ok:
+            self.status.set_text(f"Saved & copied: {info}")
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(info, 380, 140, True)
+                self.preview.set_from_pixbuf(pb)
+            except Exception:
+                pass
+        else:
+            self.status.set_text(f"Error: {info}")
+        return False
+
+
+def main():
+    if "--full" in sys.argv:
+        ok, info = capture("full")
+        print(info)
+        return 0 if ok else 1
+    if "--region" in sys.argv:
+        ok, info = capture("region")
+        print(info)
+        return 0 if ok else 1
+    apply_gtk_theme()
+    win = ScreenshotWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

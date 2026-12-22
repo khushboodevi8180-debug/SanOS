@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <theme>
+    <name>SanOS-Dark</name>
+    <titleLayout>LIMC</titleLayout>
+    <keepBorder>yes</keepBorder>
+    <animateIconify>yes</animateIconify>
+    <font place="ActiveWindow"><name>Inter</name><size>10</size><weight>Bold</weight></font>
+    <font place="InactiveWindow"><name>Inter</name><size>10</size><weight>Normal</weight></font>
+  </theme>
+  <desktops><number>4</number></desktops>
+  <keyboard>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
+    <keybind key="W-Down"><action name="Iconify"/></keybind>
+    <keybind key="W-1"><action name="GoToDesktop"><to>1</to></action></keybind>
+    <keybind key="W-2"><action name="GoToDesktop"><to>2</to></action></keybind>
+    <keybind key="W-3"><action name="GoToDesktop"><to>3</to></action></keybind>
+    <keybind key="W-4"><action name="GoToDesktop"><to>4</to></action></keybind>
+    <keybind key="W-e"><action name="Execute"><command>sanos-files</command></action></keybind>
+    <keybind key="W-i"><action name="Execute"><command>sanos-settings</command></action></keybind>
+    <keybind key="W-v"><action name="Execute"><command>sanos-clipboard</command></action></keybind>
+    <keybind key="W-w"><action name="Execute"><command>sanos-widgets</command></action></keybind>
+    <keybind key="W-l"><action name="Execute"><command>sanos-lock</command></action></keybind>
+    <keybind key="W-Return"><action name="Execute"><command>xfce4-terminal</command></action></keybind>
+    <keybind key="Print"><action name="Execute"><command>sanos-screenshot</command></action></keybind>
+  </keyboard>
+</openbox_config>

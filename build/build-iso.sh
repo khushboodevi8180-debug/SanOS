@@ -1,0 +1,181 @@
+#!/bin/bash
+# SanOS Bootable Hybrid BIOS + UEFI ISO Builder (Debian 13 Trixie amd64)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$ROOT/build/work"
+CHROOT="$WORK/chroot"
+ISO_ROOT="$WORK/iso"
+DEBS="$ROOT/output/debs"
+ISO_OUT="$ROOT/output/SanOS-1.0-amd64.iso"
+
+if [ ! -f "$CHROOT/.debootstrapped" ]; then
+  echo "ERROR: Run debootstrap first to create $CHROOT" >&2
+  exit 1
+fi
+
+echo "[1/6] Building SanOS .deb packages..."
+# Fix URL-encoded desktop shortcut name if present
+if [ -f "$ROOT/packages/sanos-desktop/etc/skel/Desktop/Install%20SanOS.desktop" ]; then
+  mv "$ROOT/packages/sanos-desktop/etc/skel/Desktop/Install%20SanOS.desktop" \
+     "$ROOT/packages/sanos-desktop/etc/skel/Desktop/Install SanOS.desktop"
+fi
+chmod +x "$ROOT/build/build-debs.sh"
+"$ROOT/build/build-debs.sh"
+
+echo "[2/6] Installing SanOS .deb packages and configs into chroot..."
+sudo mkdir -p "$CHROOT/var/cache/sanos-debs"
+sudo cp "$DEBS/"*.deb "$CHROOT/var/cache/sanos-debs/"
+
+for mp in proc sys dev dev/pts; do
+  if ! mountpoint -q "$CHROOT/$mp"; then
+    case "$mp" in
+      proc) sudo mount -t proc proc "$CHROOT/proc" ;;
+      sys) sudo mount -t sysfs sysfs "$CHROOT/sys" ;;
+      dev) sudo mount --bind /dev "$CHROOT/dev" ;;
+      dev/pts) sudo mount --bind /dev/pts "$CHROOT/dev/pts" ;;
+    esac
+  fi
+done
+
+sudo chroot "$CHROOT" sh -c 'DEBIAN_FRONTEND=noninteractive dpkg -i /var/cache/sanos-debs/*.deb' || true
+sudo chroot "$CHROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-install-recommends
+for spkg in sanos-branding sanos-desktop sanos-files sanos-settings sanos-store sanos-installer sanos-centres sanos-meta; do
+  STATUS=$(sudo chroot "$CHROOT" dpkg-query -W -f='${Status}' "$spkg" 2>/dev/null || echo "missing")
+  if [ "$STATUS" != "install ok installed" ]; then
+    echo "ERROR: $spkg is NOT installed properly (status: $STATUS)" >&2
+    exit 1
+  fi
+  echo "  VERIFIED INSTALLED: $spkg"
+done
+
+printf '#!/bin/sh\nexit 101\n' | sudo tee "$CHROOT/usr/sbin/policy-rc.d" >/dev/null
+sudo chmod +x "$CHROOT/usr/sbin/policy-rc.d"
+
+# OS Branding & identity (retains ID_LIKE=debian for compatibility)
+cat <<'EOF' | sudo tee "$CHROOT/etc/apt/sources.list" >/dev/null
+# Strictly Free & Open-Source Debian 13 (Trixie) main repositories (DFSG-compliant)
+deb https://deb.debian.org/debian trixie main
+deb https://deb.debian.org/debian trixie-updates main
+deb https://security.debian.org/debian-security trixie-security main
+EOF
+
+cat <<'EOF' | sudo tee "$CHROOT/etc/os-release" >/dev/null
+PRETTY_NAME="SanOS 1.0 (Aurora)"
+NAME="SanOS"
+VERSION_ID="1.0"
+VERSION="1.0 (Aurora)"
+VERSION_CODENAME=trixie
+ID=sanos
+ID_LIKE=debian
+HOME_URL="https://sanos.local/"
+EOF
+echo "SanOS 1.0 (Aurora) \n \l" | sudo tee "$CHROOT/etc/issue" >/dev/null
+echo "sanos" | sudo tee "$CHROOT/etc/hostname" >/dev/null
+echo "en_US.UTF-8 UTF-8" | sudo tee "$CHROOT/etc/locale.gen" >/dev/null
+echo "LANG=en_US.UTF-8" | sudo tee "$CHROOT/etc/default/locale" >/dev/null
+sudo chroot "$CHROOT" locale-gen >/dev/null 2>&1 || true
+
+# Low-end optimization, zram, sysctl, Firefox tuning, Polkit policy
+sudo cp "$ROOT/build/config/99-sanos.conf" "$CHROOT/etc/sysctl.d/99-sanos.conf"
+sudo cp "$ROOT/build/config/zramswap" "$CHROOT/etc/default/zramswap"
+sudo mkdir -p "$CHROOT/etc/firefox-esr/pref"
+sudo cp "$ROOT/build/config/firefox-sanos.js" "$CHROOT/etc/firefox-esr/pref/sanos.js"
+sudo mkdir -p "$CHROOT/usr/share/polkit-1/actions"
+sudo cp "$ROOT/build/config/org.sanos.installer.policy" "$CHROOT/usr/share/polkit-1/actions/org.sanos.installer.policy"
+
+# Live session autologin for seamless "Try SanOS" experience (removed automatically on disk install!)
+sudo mkdir -p "$CHROOT/etc/lightdm/lightdm.conf.d"
+cat <<'EOF' | sudo tee "$CHROOT/etc/lightdm/lightdm.conf.d/99-sanos-live.conf" >/dev/null
+[Seat:*]
+autologin-user=live
+autologin-user-timeout=0
+autologin-session=sanos-wayland
+EOF
+
+# Enable essential lightweight services only
+sudo chroot "$CHROOT" systemctl enable NetworkManager lightdm bluetooth zramswap.service >/dev/null 2>&1 || true
+sudo chroot "$CHROOT" systemctl set-default graphical.target >/dev/null 2>&1 || true
+
+# Set default Plymouth boot splash theme
+if [ -d "$CHROOT/usr/share/plymouth/themes/sanos" ]; then
+  sudo chroot "$CHROOT" plymouth-set-default-theme sanos >/dev/null 2>&1 || true
+fi
+
+# Refresh icon cache and initramfs (including live-boot hooks!)
+sudo chroot "$CHROOT" gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+sudo chroot "$CHROOT" update-initramfs -u -k all
+
+# Clean chroot caches & remove policy-rc.d so installed system runs services normally
+sudo rm -rf "$CHROOT/var/cache/sanos-debs" "$CHROOT/usr/sbin/policy-rc.d"
+sudo chroot "$CHROOT" apt-get clean
+sudo rm -rf "$CHROOT/var/lib/apt/lists/"*
+
+echo "[3/6] Staging ISO directory layout..."
+sudo rm -rf "$ISO_ROOT"
+sudo mkdir -p "$ISO_ROOT/live" "$ISO_ROOT/boot/grub/themes/sanos" "$ISO_ROOT/EFI/BOOT"
+
+# Find latest kernel & initrd inside chroot
+VMLINUZ=$(ls -1 "$CHROOT"/boot/vmlinuz-* | sort -V | tail -n 1)
+INITRD=$(ls -1 "$CHROOT"/boot/initrd.img-* | sort -V | tail -n 1)
+echo "Using kernel: $(basename "$VMLINUZ")"
+sudo cp "$VMLINUZ" "$ISO_ROOT/live/vmlinuz"
+sudo cp "$INITRD" "$ISO_ROOT/live/initrd"
+
+# Copy GRUB theme
+sudo cp -r "$ROOT/packages/sanos-branding/usr/share/grub/themes/sanos/"* "$ISO_ROOT/boot/grub/themes/sanos/"
+
+cat <<'EOF' | sudo tee "$ISO_ROOT/boot/grub/grub.cfg" >/dev/null
+set default=0
+set timeout=8
+set gfxmode=1280x720,1024x768,auto
+insmod all_video
+insmod gfxterm
+insmod png
+terminal_output gfxterm
+set theme=/boot/grub/themes/sanos/theme.txt
+
+menuentry "Try or Install SanOS 1.1 (Wayland - Recommended)" {
+    linux /live/vmlinuz boot=live components quiet splash username=live user-fullname="SanOS Live User"
+    initrd /live/initrd
+}
+
+menuentry "Try or Install SanOS 1.1 (X11 Safe Graphics Fallback)" {
+    linux /live/vmlinuz boot=live components nomodeset xforcevesa username=live user-fullname="SanOS Live User"
+    initrd /live/initrd
+}
+
+menuentry "SanOS 1.1 (Verbose Diagnostic Boot / Serial)" {
+    linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 username=live
+    initrd /live/initrd
+}
+
+menuentry "Reboot" {
+    reboot
+}
+
+menuentry "Power Off" {
+    halt
+}
+EOF
+
+echo "[4/6] Unmounting chroot pseudo-filesystems..."
+for mp in dev/pts dev sys proc; do
+  if mountpoint -q "$CHROOT/$mp"; then
+    sudo umount -lf "$CHROOT/$mp"
+  fi
+done
+
+echo "[5/6] Compressing rootfs into squashfs (zstd)..."
+sudo mksquashfs "$CHROOT" "$ISO_ROOT/live/filesystem.squashfs" \
+  -comp zstd -Xcompression-level 12 -b 256K \
+  -e boot proc sys dev tmp run var/tmp .debootstrapped \
+  -noappend
+
+echo "[6/6] Building hybrid BIOS + UEFI bootable ISO..."
+# Use grub-mkrescue for a rock-solid universal hybrid BIOS + UEFI ISO!
+mkdir -p "$ROOT/output"
+sudo grub-mkrescue -o "$ISO_OUT" "$ISO_ROOT" -- -volid "SANOS_1_0"
+sudo chown "$(id -u):$(id -g)" "$ISO_OUT"
+ls -lh "$ISO_OUT"
+echo "ISO_BUILD_COMPLETE: $ISO_OUT"
