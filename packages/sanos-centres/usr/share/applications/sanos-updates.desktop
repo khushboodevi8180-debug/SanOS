@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=SanOS Update Centre
 Exec=sanos-updates
-Icon=software-update-available
+Icon=sanos-updates
 Terminal=false
 Type=Application
 Categories=System;Utility;

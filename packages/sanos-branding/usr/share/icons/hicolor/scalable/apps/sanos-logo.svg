@@ -1,33 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
-    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
-    </linearGradient>
-    <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="100%" stop-color="#2563eb"/>
-    </linearGradient>
-    <linearGradient id="g3" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#22d3ee"/>
-      <stop offset="100%" stop-color="#0891b2"/>
-    </linearGradient>
-    <linearGradient id="g4" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#4f46e5"/>
-    </linearGradient>
-    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.28"/>
-    </filter>
-  </defs>
-  <g filter="url(#sh)">
-    <!-- Original SanOS Prism Ribbon Mark -->
-    <rect x="28" y="28" width="200" height="200" rx="48" fill="#0f172a" fill-opacity="0.06"/>
-    <path d="M128 36 L210 88 C218 93 218 105 210 110 L146 150 C135 157 121 157 110 150 L46 110 C38 105 38 93 46 88 Z" fill="url(#g1)" opacity="0.92"/>
-    <path d="M128 68 L196 112 C204 117 204 129 196 134 L144 166 C134 172 122 172 112 166 L60 134 C52 129 52 117 60 112 Z" fill="url(#g3)" opacity="0.72"/>
-    <path d="M128 102 L210 146 C218 151 218 163 210 168 L128 220 C121 224 113 220 110 214 L46 168 C38 163 38 151 46 146 Z" fill="url(#g2)" opacity="0.92"/>
-    <circle cx="128" cy="128" r="22" fill="#ffffff" fill-opacity="0.95"/>
-    <circle cx="128" cy="128" r="10" fill="url(#g4)"/>
-  </g>
+        <linearGradient id="sl1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#0078d4"/></linearGradient>
+        <linearGradient id="sl2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b88d8"/><stop offset="1" stop-color="#004578"/></linearGradient>
+        <linearGradient id="sl3" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient>
+        </defs>
+  
+        <path d="M16 10h34a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H26l-10 8V14a4 4 0 0 1 4-4z" fill="url(#sl1)"/>
+        <path d="M48 54H14a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4h24l10-8v18a4 4 0 0 1-4 4z" fill="url(#sl2)"/>
+        <path d="M14 26h28a6 6 0 0 1 6 6v0a6 6 0 0 1-6 6H22a6 6 0 0 1-6-6v0" fill="url(#sl3)" opacity="0.95"/>
+        
 </svg>

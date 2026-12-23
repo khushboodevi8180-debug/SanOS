@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=SanOS Android Centre (Waydroid)
 Exec=sanos-android-centre
-Icon=phone
+Icon=sanos-android
 Terminal=false
 Type=Application
 Categories=System;Utility;

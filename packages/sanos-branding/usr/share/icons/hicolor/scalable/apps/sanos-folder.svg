@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+        <linearGradient id="fback" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f2c661"/><stop offset="1" stop-color="#d4951f"/></linearGradient>
+        <linearGradient id="ffront" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbd97f"/><stop offset="1" stop-color="#e5aa32"/></linearGradient>
+        </defs>
+  
+        <path d="M6 15a4 4 0 0 1 4-4h14.5a3 3 0 0 1 2.2 1l3.6 4H54a4 4 0 0 1 4 4v29a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V15z" fill="url(#fback)"/>
+        <rect x="10" y="18" width="44" height="24" rx="2" fill="#ffffff" fill-opacity="0.92"/>
+        <path d="M6 26a3 3 0 0 1 3-3h16.5a3 3 0 0 0 2.1-.9l2.8-2.8a3 3 0 0 1 2.1-.9H55a3 3 0 0 1 3 3v28a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V26z" fill="url(#ffront)"/>
+        <rect x="6" y="48.5" width="52" height="1.5" fill="#9a640a" fill-opacity="0.32"/>
+        <path d="M6 26a3 3 0 0 1 3-3h16.5a3 3 0 0 0 2.1-.9l2.8-2.8a3 3 0 0 1 2.1-.9H55a3 3 0 0 1 3 3v1H32.5a2 2 0 0 0-1.4.6l-2.8 2.8a4 4 0 0 1-2.8 1.2H6v-1z" fill="#fff" fill-opacity="0.38"/>
+        <rect x="18" y="34" width="28" height="2.6" rx="1.3" fill="#ffffff" fill-opacity="0.45"/>
+        
+</svg>

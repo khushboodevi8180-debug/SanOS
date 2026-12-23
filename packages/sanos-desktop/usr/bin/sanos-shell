@@ -723,7 +723,7 @@ class SanOSShell:
         launch_app(app["exec"])
 
     def _magnify_dock(self, active_idx: int):
-        """macOS-inspired parabolic hover magnification on taskbar dock icons."""
+        """Restrained commercial-grade dock icon hover emphasis."""
         if not self.cfg.get("dock_magnification", True) or self.cfg.get("reduced_effects", False):
             return False
         for i, (btn, img, _name) in enumerate(getattr(self, "_dock_entries", [])):
@@ -732,11 +732,9 @@ class SanOSShell:
             else:
                 dist = abs(i - active_idx)
                 if dist == 0:
-                    size, lift = 34, 8
+                    size, lift = 28, 3
                 elif dist == 1:
-                    size, lift = 29, 4
-                elif dist == 2:
-                    size, lift = 26, 2
+                    size, lift = 26, 1
                 else:
                     size, lift = 24, 0
             img.set_pixel_size(size)
@@ -744,13 +742,13 @@ class SanOSShell:
         return False
 
     def _bounce_and_launch(self, btn: Gtk.Button, app: dict):
-        """Subtle macOS-style spring bounce before launching an app."""
+        """Subtle restrained launch feedback before launching an app."""
         if not self.cfg.get("macos_animations", True) or self.cfg.get("reduced_effects", False):
             self._launch_tracked(app)
             return
         ctx = btn.get_style_context()
         ctx.add_class("bouncing")
-        steps = [10, 4, 14, 0]
+        steps = [3, 1, 0]
         state = {"i": 0}
 
         def _tick():
@@ -763,7 +761,7 @@ class SanOSShell:
             self._launch_tracked(app)
             return False
 
-        GLib.timeout_add(45, _tick)
+        GLib.timeout_add(38, _tick)
 
     def _animate_popup_in(self, win: Gtk.Window):
         """Smooth macOS-style ease-out fade reveal for popups."""
@@ -806,8 +804,8 @@ class SanOSShell:
             self.tray_btn.set_tooltip_text(f"Quick Settings · {conn_name}")
             cap, charging = get_battery_status()
             if cap is not None:
-                bolt = "⚡" if charging else ""
-                self.bat_lbl.set_text(f"{cap}%{bolt}")
+                state = " CHG" if charging else ""
+                self.bat_lbl.set_text(f"{cap}%{state}")
                 self.bat_lbl.show()
             else:
                 self.bat_lbl.hide()

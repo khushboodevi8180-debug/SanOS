@@ -55,21 +55,23 @@ def detect_usb_mounts() -> list[tuple[str, Path]]:
 
 def icon_for_path(p: Path) -> str:
     if p.is_dir():
-        return "folder"
+        return "sanos-folder"
+    if p.suffix.lower() in (".iso", ".img"):
+        return "sanos-file-iso"
     mime, _ = mimetypes.guess_type(str(p))
     if not mime:
-        return "text-x-generic"
+        return "sanos-file-doc"
     if mime.startswith("image/"):
-        return "image-x-generic"
+        return "sanos-file-image"
     if mime.startswith("video/"):
         return "video-x-generic"
     if mime.startswith("audio/"):
         return "audio-x-generic"
     if mime == "application/pdf":
         return "application-pdf"
-    if mime in ("application/zip", "application/x-tar", "application/gzip", "application/x-7z-compressed"):
-        return "package-x-generic"
-    return "text-x-generic"
+    if mime in ("application/zip", "application/x-tar", "application/gzip", "application/x-7z-compressed") or p.suffix.lower() in (".zip", ".tar", ".gz", ".xz", ".7z"):
+        return "sanos-file-archive"
+    return "sanos-file-doc"
 
 
 class FileTab(Gtk.Box):

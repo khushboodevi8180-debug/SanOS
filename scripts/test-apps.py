@@ -104,6 +104,26 @@ if "Unsafe archive entry blocked" in files_src:
 else:
     ERRORS.append("Missing Zip Slip guard in sanos-files")
 
+# 6. Zero-Emoji / Zero-Pictograph commercial design gate
+import re
+emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF]")
+emoji_hits = []
+for p in sorted(ROOT.rglob("*")):
+    if not p.is_file() or any(part in (".git", "work", "target", "output", "__pycache__") for part in p.parts):
+        continue
+    if p.suffix in (".py", ".sh", ".css", ".txt", ".xml", ".desktop", ".html", ".rs") or p.parent.name == "bin":
+        try:
+            txt = p.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        for i, line in enumerate(txt.splitlines(), 1):
+            if emoji_re.search(line):
+                emoji_hits.append(f"{p.relative_to(ROOT)}:{i}")
+if not emoji_hits:
+    print("[PASS] zero emoji / pictograph characters across all SanOS source and preview files")
+else:
+    ERRORS.append(f"Emoji/pictograph characters detected in: {', '.join(emoji_hits[:10])}")
+
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")
     raise SystemExit(1)

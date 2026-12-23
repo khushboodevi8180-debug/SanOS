@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Generate original SanOS branding assets: logos, wallpapers, icons, boot splashes, and sounds."""
+"""Generate commercial-grade SanOS Fluent visual assets:
+- Sculpted volumetric silk wallpapers (sharp fold highlights + soft ambient depth)
+- Cohesive 24-icon Fluent SVG vector system with 100% distinct silhouettes
+- Original synthesized system sounds (WAV)
+"""
 
 import math
-import os
 import struct
 import wave
 from pathlib import Path
@@ -11,6 +14,11 @@ try:
     import cairo
 except ImportError:
     cairo = None
+
+try:
+    from PIL import Image, ImageFilter
+except ImportError:
+    Image = None
 
 ROOT = Path(__file__).resolve().parent.parent
 BRAND = ROOT / "packages" / "sanos-branding" / "usr" / "share"
@@ -30,208 +38,339 @@ def ensure_dirs():
         (BRAND / rel).mkdir(parents=True, exist_ok=True)
 
 
-def write_svg_logo(path: Path):
-    svg = """<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <defs>
-    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
-    </linearGradient>
-    <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="100%" stop-color="#2563eb"/>
-    </linearGradient>
-    <linearGradient id="g3" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#22d3ee"/>
-      <stop offset="100%" stop-color="#0891b2"/>
-    </linearGradient>
-    <linearGradient id="g4" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#4f46e5"/>
-    </linearGradient>
-    <filter id="sh" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.28"/>
-    </filter>
-  </defs>
-  <g filter="url(#sh)">
-    <!-- Original SanOS Prism Ribbon Mark -->
-    <rect x="28" y="28" width="200" height="200" rx="48" fill="#0f172a" fill-opacity="0.06"/>
-    <path d="M128 36 L210 88 C218 93 218 105 210 110 L146 150 C135 157 121 157 110 150 L46 110 C38 105 38 93 46 88 Z" fill="url(#g1)" opacity="0.92"/>
-    <path d="M128 68 L196 112 C204 117 204 129 196 134 L144 166 C134 172 122 172 112 166 L60 134 C52 129 52 117 60 112 Z" fill="url(#g3)" opacity="0.72"/>
-    <path d="M128 102 L210 146 C218 151 218 163 210 168 L128 220 C121 224 113 220 110 214 L46 168 C38 163 38 151 46 146 Z" fill="url(#g2)" opacity="0.92"/>
-    <circle cx="128" cy="128" r="22" fill="#ffffff" fill-opacity="0.95"/>
-    <circle cx="128" cy="128" r="10" fill="url(#g4)"/>
-  </g>
-</svg>
-"""
-    path.write_text(svg, encoding="utf-8")
-
-
-def write_app_icons():
-    icons = {
-        "sanos-logo": None,
-        "sanos-files": (
-            "#fbbf24", "#d97706",
-            '<path d="M52 78a16 16 0 0 1 16-16h40l18 20h62a16 16 0 0 1 16 16v80a16 16 0 0 1-16 16H68a16 16 0 0 1-16-16V78z" fill="#fff" fill-opacity="0.93"/>'
-            '<rect x="52" y="102" width="152" height="92" rx="14" fill="#fef3c7" fill-opacity="0.95"/>'
-            '<rect x="76" y="128" width="104" height="10" rx="5" fill="#d97706" opacity="0.45"/>'
-            '<rect x="76" y="150" width="72" height="10" rx="5" fill="#d97706" opacity="0.32"/>'
-        ),
-        "sanos-settings": (
-            "#64748b", "#334155",
-            '<circle cx="128" cy="128" r="56" fill="none" stroke="#fff" stroke-width="20"/>'
-            '<circle cx="128" cy="128" r="22" fill="#38bdf8"/>'
-            + "".join(
-                f'<rect x="116" y="42" width="24" height="30" rx="7" fill="#fff" transform="rotate({a} 128 128)"/>'
-                for a in range(0, 360, 45)
-            )
-        ),
-        "sanos-store": (
-            "#38bdf8", "#2563eb",
-            '<rect x="56" y="88" width="144" height="114" rx="20" fill="#fff" fill-opacity="0.94"/>'
-            '<path d="M92 92V76a36 36 0 0 1 72 0v16" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round"/>'
-            '<path d="M128 118l16 28h-32z" fill="#2563eb" opacity="0.85"/>'
-            '<circle cx="128" cy="162" r="14" fill="#38bdf8"/>'
-        ),
-        "sanos-installer": (
-            "#10b981", "#047857",
-            '<rect x="56" y="150" width="144" height="44" rx="14" fill="#fff" fill-opacity="0.92"/>'
-            '<circle cx="174" cy="172" r="7" fill="#10b981"/>'
-            '<path d="M128 54v76M98 102l30 30 30-30" fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>'
-        ),
-        "sanos-screenshot": (
-            "#a855f7", "#6366f1",
-            '<rect x="56" y="72" width="144" height="112" rx="18" fill="none" stroke="#fff" stroke-width="14" stroke-dasharray="36 22"/>'
-            '<circle cx="128" cy="128" r="28" fill="#fff" fill-opacity="0.92"/>'
-            '<circle cx="128" cy="128" r="14" fill="#6366f1"/>'
-        ),
-        "sanos-power": (
-            "#f43f5e", "#be123c",
-            '<path d="M128 56v66" stroke="#fff" stroke-width="18" stroke-linecap="round"/>'
-            '<path d="M88 86a56 56 0 1 0 80 0" fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round"/>'
-        ),
-    }
-    svg_dir = BRAND / "icons/hicolor/scalable/apps"
-    write_svg_logo(svg_dir / "sanos-logo.svg")
-    write_svg_logo(BRAND / "sanos/branding/sanos-logo.svg")
-    for name, spec in icons.items():
-        if spec is None:
-            continue
-        c1, c2, body = spec
-        svg = f"""<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="{c1}"/>
-      <stop offset="100%" stop-color="{c2}"/>
-    </linearGradient>
-  </defs>
-  <rect x="20" y="20" width="216" height="216" rx="52" fill="url(#bg)"/>
+def write_svg(name: str, body: str, defs: str = "", viewbox: str = "0 0 64 64"):
+    svg = f"""<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}" width="64" height="64">
+  <defs>{defs}</defs>
   {body}
 </svg>
 """
-        (svg_dir / f"{name}.svg").write_text(svg, encoding="utf-8")
+    (BRAND / "icons/hicolor/scalable/apps" / f"{name}.svg").write_text(svg, encoding="utf-8")
 
 
-def draw_wallpaper(path: Path, mode: str, width=1920, height=1080):
+def write_icon_system():
+    # 1. Original SanOS Brand Mark — precision chamfered interlocking architectural "S" ribbons (NOT 4-pane grid)
+    write_svg(
+        "sanos-logo",
+        defs="""
+        <linearGradient id="sl1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#0078d4"/></linearGradient>
+        <linearGradient id="sl2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b88d8"/><stop offset="1" stop-color="#004578"/></linearGradient>
+        <linearGradient id="sl3" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient>
+        """,
+        body="""
+        <path d="M16 10h34a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H26l-10 8V14a4 4 0 0 1 4-4z" fill="url(#sl1)"/>
+        <path d="M48 54H14a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4h24l10-8v18a4 4 0 0 1-4 4z" fill="url(#sl2)"/>
+        <path d="M14 26h28a6 6 0 0 1 6 6v0a6 6 0 0 1-6 6H22a6 6 0 0 1-6-6v0" fill="url(#sl3)" opacity="0.95"/>
+        """,
+    )
+    (BRAND / "sanos/branding/sanos-logo.svg").write_text(
+        (BRAND / "icons/hicolor/scalable/apps/sanos-logo.svg").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    # 2. Files / Folder — sculpted Fluent amber folder
+    write_svg(
+        "sanos-files",
+        defs="""
+        <linearGradient id="fback" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f2c661"/><stop offset="1" stop-color="#d4951f"/></linearGradient>
+        <linearGradient id="ffront" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbd97f"/><stop offset="1" stop-color="#e5aa32"/></linearGradient>
+        """,
+        body="""
+        <path d="M6 15a4 4 0 0 1 4-4h14.5a3 3 0 0 1 2.2 1l3.6 4H54a4 4 0 0 1 4 4v29a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V15z" fill="url(#fback)"/>
+        <rect x="10" y="18" width="44" height="24" rx="2" fill="#ffffff" fill-opacity="0.92"/>
+        <path d="M6 26a3 3 0 0 1 3-3h16.5a3 3 0 0 0 2.1-.9l2.8-2.8a3 3 0 0 1 2.1-.9H55a3 3 0 0 1 3 3v28a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V26z" fill="url(#ffront)"/>
+        <rect x="6" y="48.5" width="52" height="1.5" fill="#9a640a" fill-opacity="0.32"/>
+        <path d="M6 26a3 3 0 0 1 3-3h16.5a3 3 0 0 0 2.1-.9l2.8-2.8a3 3 0 0 1 2.1-.9H55a3 3 0 0 1 3 3v1H32.5a2 2 0 0 0-1.4.6l-2.8 2.8a4 4 0 0 1-2.8 1.2H6v-1z" fill="#fff" fill-opacity="0.38"/>
+        <rect x="18" y="34" width="28" height="2.6" rx="1.3" fill="#ffffff" fill-opacity="0.45"/>
+        """,
+    )
+    (BRAND / "icons/hicolor/scalable/apps/sanos-folder.svg").write_text(
+        (BRAND / "icons/hicolor/scalable/apps/sanos-files.svg").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    # 3. Settings — precision brushed-titanium gear
+    teeth = "".join(
+        f'<rect x="27" y="4" width="10" height="11" rx="2.2" fill="url(#sg1)" transform="rotate({a} 32 32)"/>'
+        for a in range(0, 360, 45)
+    )
+    write_svg(
+        "sanos-settings",
+        defs="""
+        <linearGradient id="sg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d2d9e4"/><stop offset="0.5" stop-color="#8b97a8"/><stop offset="1" stop-color="#525f70"/></linearGradient>
+        <radialGradient id="sgc" cx="40%" cy="35%" r="65%"><stop offset="0" stop-color="#60cdff"/><stop offset="1" stop-color="#005a9e"/></radialGradient>
+        """,
+        body=f"""{teeth}<circle cx="32" cy="32" r="21" fill="url(#sg1)"/><circle cx="32" cy="32" r="14.5" fill="#2c333f"/><circle cx="32" cy="32" r="9.5" fill="url(#sgc)"/><circle cx="32" cy="32" r="3.6" fill="#d8e8f8" fill-opacity="0.65"/>""",
+    )
+
+    # 4. App Store — Fluent glass shopping tote
+    write_svg(
+        "sanos-store",
+        defs="""
+        <linearGradient id="stb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d6dfec"/></linearGradient>
+        <linearGradient id="sth" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0078d4"/><stop offset="1" stop-color="#004578"/></linearGradient>
+        """,
+        body="""
+        <path d="M22 20v-4a10 10 0 0 1 20 0v4" fill="none" stroke="url(#sth)" stroke-width="4" stroke-linecap="round"/>
+        <rect x="10" y="19" width="44" height="37" rx="5" fill="url(#stb)" stroke="#9fb0c4" stroke-width="1"/>
+        <rect x="19" y="29" width="12" height="12" rx="2" fill="#0078d4"/>
+        <rect x="33" y="29" width="12" height="12" rx="2" fill="#60cdff"/>
+        <rect x="19" y="43" width="12" height="10" rx="2" fill="#2b88d8" opacity="0.82"/>
+        <rect x="33" y="43" width="12" height="10" rx="2" fill="#005a9e" opacity="0.9"/>
+        """,
+    )
+
+    # 5. Terminal — dark slate console
+    write_svg(
+        "sanos-terminal",
+        defs='<linearGradient id="tb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3038"/><stop offset="1" stop-color="#14181e"/></linearGradient>',
+        body="""
+        <rect x="6" y="10" width="52" height="44" rx="5" fill="url(#tb)" stroke="#555e6d" stroke-width="1.2"/>
+        <path d="M6 15a5 5 0 0 1 5-5h42a5 5 0 0 1 5 5v6H6v-6z" fill="#3a414d"/>
+        <circle cx="13" cy="15.5" r="1.8" fill="#8b95a5"/>
+        <circle cx="19.5" cy="15.5" r="1.8" fill="#8b95a5"/>
+        <path d="M16 31l8 6-8 6" fill="none" stroke="#60cdff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="28" y1="43" x2="40" y2="43" stroke="#e2e8f0" stroke-width="3.2" stroke-linecap="round"/>
+        """,
+    )
+
+    # 6. Browser — refined globe
+    write_svg(
+        "sanos-browser",
+        defs='<radialGradient id="brg" cx="35%" cy="30%" r="70%"><stop offset="0" stop-color="#60cdff"/><stop offset="0.55" stop-color="#0078d4"/><stop offset="1" stop-color="#003f75"/></radialGradient>',
+        body="""
+        <circle cx="32" cy="32" r="24" fill="url(#brg)"/>
+        <ellipse cx="32" cy="32" rx="10.5" ry="23" fill="none" stroke="#ffffff" stroke-opacity="0.76" stroke-width="2"/>
+        <ellipse cx="32" cy="32" rx="23" ry="8.2" fill="none" stroke="#ffffff" stroke-opacity="0.64" stroke-width="1.8"/>
+        <line x1="32" y1="8" x2="32" y2="56" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.3"/>
+        """,
+    )
+
+    # 7. Installer — SSD + down arrow
+    write_svg(
+        "sanos-installer",
+        defs="""
+        <linearGradient id="idrv" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a6573"/><stop offset="1" stop-color="#2e3640"/></linearGradient>
+        <linearGradient id="iarr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#059669"/></linearGradient>
+        """,
+        body="""
+        <rect x="8" y="38" width="48" height="17" rx="4" fill="url(#idrv)" stroke="#7c8798" stroke-width="1"/>
+        <circle cx="46" cy="46.5" r="2.4" fill="#34d399"/>
+        <rect x="14" y="45" width="22" height="3" rx="1.5" fill="#94a3b8" fill-opacity="0.45"/>
+        <path d="M27 8h10v16h8L32 37 19 24h8V8z" fill="url(#iarr)"/>
+        """,
+    )
+
+    # 8. Screenshot — precision viewfinder & lens
+    write_svg(
+        "sanos-screenshot",
+        defs='<linearGradient id="scb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#60cdff"/><stop offset="1" stop-color="#2563eb"/></linearGradient>',
+        body="""
+        <path d="M10 22v-8a4 4 0 0 1 4-4h8M42 10h8a4 4 0 0 1 4 4v8M54 42v8a4 4 0 0 1-4 4h-8M22 54h-8a4 4 0 0 1-4-4v-8" fill="none" stroke="url(#scb)" stroke-width="3.8" stroke-linecap="round"/>
+        <rect x="17" y="19" width="30" height="26" rx="4" fill="#2c333f" stroke="#94a3b8" stroke-width="1.2"/>
+        <circle cx="32" cy="32" r="7.5" fill="#0f172a" stroke="#60cdff" stroke-width="2.2"/>
+        <circle cx="29.5" cy="29.5" r="1.8" fill="#e0f2fe" fill-opacity="0.82"/>
+        """,
+    )
+
+    # 9. Power — clean unmistakable power ring + crisp vertical stem (fixed!)
+    write_svg(
+        "sanos-power",
+        body="""
+        <circle cx="32" cy="32" r="24" fill="#262b33" stroke="#4f5866" stroke-width="1.5"/>
+        <path d="M22.5 23.5a13.5 13.5 0 1 0 19 0" fill="none" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+        <line x1="32" y1="14" x2="32" y2="30" stroke="#f87171" stroke-width="4.2" stroke-linecap="round"/>
+        """,
+    )
+
+    # 10. Widgets — structured bento layout
+    write_svg(
+        "sanos-widgets",
+        defs="""
+        <linearGradient id="wg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#60cdff"/><stop offset="1" stop-color="#0078d4"/></linearGradient>
+        <linearGradient id="wg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/></linearGradient>
+        """,
+        body="""
+        <rect x="8" y="8" width="22" height="28" rx="4" fill="url(#wg1)"/>
+        <rect x="34" y="8" width="22" height="16" rx="4" fill="url(#wg2)"/>
+        <rect x="34" y="28" width="22" height="28" rx="4" fill="url(#wg1)" opacity="0.84"/>
+        <rect x="8" y="40" width="22" height="16" rx="4" fill="#cbd5e1"/>
+        """,
+    )
+
+    # 11. Clipboard — precision slate clipboard
+    write_svg(
+        "sanos-clipboard",
+        defs='<linearGradient id="cb1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b6677"/><stop offset="1" stop-color="#353d49"/></linearGradient>',
+        body="""
+        <rect x="12" y="12" width="40" height="44" rx="4" fill="url(#cb1)" stroke="#7c8798" stroke-width="1"/>
+        <rect x="22" y="7" width="20" height="10" rx="2.5" fill="#94a3b8"/>
+        <rect x="17" y="21" width="30" height="30" rx="2" fill="#f8fafc"/>
+        <rect x="22" y="27" width="20" height="2.8" rx="1" fill="#0078d4"/>
+        <rect x="22" y="34" width="20" height="2.4" rx="1" fill="#94a3b8"/>
+        <rect x="22" y="40" width="14" height="2.4" rx="1" fill="#94a3b8"/>
+        """,
+    )
+
+    # 12. Privacy — blue security shield + checkmark (ONLY shield icon!)
+    write_svg(
+        "sanos-privacy",
+        defs='<linearGradient id="prg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0369a1"/></linearGradient>',
+        body='<path d="M32 6l21 8v16c0 14.5-9.2 23.6-21 28-11.8-4.4-21-13.5-21-28V14l21-8z" fill="url(#prg)" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1"/><path d="M24 33l5.5 5.5L41 26.5" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>',
+    )
+
+    # 13. Updates — clean circular dual refresh arrows (distinct silhouette!)
+    write_svg(
+        "sanos-updates",
+        defs='<linearGradient id="upg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#60cdff"/><stop offset="1" stop-color="#0078d4"/></linearGradient>',
+        body="""
+        <circle cx="32" cy="32" r="24" fill="url(#upg)"/>
+        <path d="M20 32a12 12 0 0 1 20.5-8.5" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M41.5 17v7.5H34" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M44 32a12 12 0 0 1-20.5 8.5" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M22.5 47v-7.5H30" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+        """,
+    )
+
+    # 14. Recovery — sleek emerald rescue cross ring (distinct silhouette!)
+    write_svg(
+        "sanos-recovery",
+        defs='<linearGradient id="recg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#047857"/></linearGradient>',
+        body="""
+        <rect x="8" y="8" width="48" height="48" rx="12" fill="url(#recg)"/>
+        <rect x="27" y="18" width="10" height="28" rx="2.5" fill="#ffffff"/>
+        <rect x="18" y="27" width="28" height="10" rx="2.5" fill="#ffffff"/>
+        """,
+    )
+
+    # 15. Backup — sleek slate SSD + upward/sync chevron
+    write_svg(
+        "sanos-backup",
+        defs='<linearGradient id="bkg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#64748b"/><stop offset="1" stop-color="#334155"/></linearGradient>',
+        body="""
+        <rect x="10" y="34" width="44" height="20" rx="4" fill="url(#bkg)" stroke="#94a3b8" stroke-width="1"/>
+        <circle cx="46" cy="44" r="2.4" fill="#38bdf8"/>
+        <rect x="16" y="42.5" width="22" height="3" rx="1.5" fill="#cbd5e1" fill-opacity="0.6"/>
+        <path d="M32 10l12 13h-7v9H27v-9h-7L32 10z" fill="#38bdf8"/>
+        """,
+    )
+
+    # 16. Drivers — precision microchip / CPU die with contact pins
+    pins = "".join(
+        f'<rect x="{x}" y="8" width="4" height="7" rx="1" fill="#94a3b8"/>'
+        f'<rect x="{x}" y="49" width="4" height="7" rx="1" fill="#94a3b8"/>'
+        f'<rect x="8" y="{x}" width="7" height="4" rx="1" fill="#94a3b8"/>'
+        f'<rect x="49" y="{x}" width="7" height="4" rx="1" fill="#94a3b8"/>'
+        for x in (20, 30, 40)
+    )
+    write_svg(
+        "sanos-drivers",
+        defs='<linearGradient id="cpg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#0f172a"/></linearGradient>',
+        body=f"""{pins}<rect x="15" y="15" width="34" height="34" rx="5" fill="url(#cpg)" stroke="#64748b" stroke-width="1.5"/><rect x="23" y="23" width="18" height="18" rx="3" fill="#0078d4"/><rect x="27" y="27" width="10" height="10" rx="1.5" fill="#60cdff" opacity="0.88"/>""",
+    )
+
+    # 17. Android — clean modern smartphone chassis
+    write_svg(
+        "sanos-android",
+        defs='<linearGradient id="andg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#0f766e"/></linearGradient>',
+        body="""
+        <rect x="16" y="6" width="32" height="52" rx="6" fill="#1e293b" stroke="#64748b" stroke-width="1.4"/>
+        <rect x="20" y="12" width="24" height="37" rx="2.5" fill="url(#andg)"/>
+        <rect x="28" y="8.5" width="8" height="1.6" rx="0.8" fill="#64748b"/>
+        <circle cx="32" cy="53.5" r="1.8" fill="#94a3b8"/>
+        <rect x="24" y="20" width="6" height="6" rx="1.5" fill="#fff" opacity="0.9"/>
+        <rect x="34" y="20" width="6" height="6" rx="1.5" fill="#fff" opacity="0.65"/>
+        <rect x="24" y="30" width="6" height="6" rx="1.5" fill="#fff" opacity="0.65"/>
+        <rect x="34" y="30" width="6" height="6" rx="1.5" fill="#fff" opacity="0.9"/>
+        """,
+    )
+
+    # 18. Gaming — sleek modern game controller silhouette
+    write_svg(
+        "sanos-gaming",
+        defs='<linearGradient id="gmg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#4338ca"/></linearGradient>',
+        body="""
+        <path d="M18 20h28a10 10 0 0 1 9.8 8l2 10.5a6.5 6.5 0 0 1-11 5.6L40 38H24l-6.8 6.1a6.5 6.5 0 0 1-11-5.6L8.2 28A10 10 0 0 1 18 20z" fill="url(#gmg)" stroke="#818cf8" stroke-width="1"/>
+        <path d="M19 25v8m-4-4h8" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+        <circle cx="43" cy="27" r="2" fill="#e0e7ff"/>
+        <circle cx="47.5" cy="31" r="2" fill="#e0e7ff"/>
+        """,
+    )
+
+    # 19-23. File Manager types
+    write_svg("sanos-file-doc", body='<path d="M14 6h24l12 12v38a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/><path d="M38 6v12h12" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"/><rect x="19" y="25" width="24" height="3" rx="1" fill="#0078d4"/><rect x="19" y="33" width="24" height="2.4" rx="1" fill="#94a3b8"/><rect x="19" y="40" width="18" height="2.4" rx="1" fill="#94a3b8"/><rect x="19" y="47" width="22" height="2.4" rx="1" fill="#cbd5e1"/>')
+    write_svg("sanos-file-iso", defs='<linearGradient id="isog" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2e8f0"/><stop offset="0.5" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/></linearGradient>', body='<circle cx="32" cy="32" r="24" fill="url(#isog)" stroke="#64748b" stroke-width="1"/><circle cx="32" cy="32" r="8" fill="#1e293b"/><circle cx="32" cy="32" r="3.5" fill="#f8fafc"/>')
+    write_svg("sanos-file-archive", body='<rect x="10" y="12" width="44" height="42" rx="4" fill="#d97706" stroke="#92400e" stroke-width="1.2"/><rect x="28" y="12" width="8" height="42" fill="#fef3c7" fill-opacity="0.88"/><rect x="26" y="26" width="12" height="10" rx="2" fill="#78350f"/>')
+    write_svg("sanos-file-image", defs='<linearGradient id="imgb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient>', body='<rect x="8" y="12" width="48" height="40" rx="4" fill="url(#imgb)" stroke="#0369a1" stroke-width="1"/><circle cx="22" cy="24" r="5" fill="#f0f9ff"/><path d="M10 46l13-14 9 9 8-7 14 12v4a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2v-4z" fill="#0f172a" fill-opacity="0.55"/>')
+    write_svg("sanos-drive", defs='<linearGradient id="drvg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#cbd5e1"/><stop offset="1" stop-color="#64748b"/></linearGradient>', body='<path d="M10 22l6-8h32l6 8v24a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V22z" fill="url(#drvg)" stroke="#475569" stroke-width="1"/><rect x="14" y="34" width="36" height="11" rx="2" fill="#1e293b"/><circle cx="44" cy="39.5" r="2.2" fill="#34d399"/><rect x="18" y="38.5" width="18" height="2" rx="1" fill="#64748b"/>')
+
+
+def draw_sculpted_wallpaper(path: Path, mode: str, width=1920, height=1080):
     if cairo is None:
         return
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
     ctx = cairo.Context(surface)
 
-    # Background gradient
     bg = cairo.LinearGradient(0, 0, width, height)
     if mode == "light":
-        bg.add_color_stop_rgb(0.0, 0.90, 0.94, 0.99)
-        bg.add_color_stop_rgb(0.48, 0.84, 0.90, 0.98)
-        bg.add_color_stop_rgb(1.0, 0.92, 0.95, 1.00)
-    elif mode == "dark":
-        bg.add_color_stop_rgb(0.0, 0.04, 0.07, 0.14)
-        bg.add_color_stop_rgb(0.5, 0.06, 0.10, 0.21)
-        bg.add_color_stop_rgb(1.0, 0.03, 0.05, 0.11)
+        bg.add_color_stop_rgb(0.0, 0.89, 0.92, 0.96)
+        bg.add_color_stop_rgb(0.55, 0.82, 0.88, 0.95)
+        bg.add_color_stop_rgb(1.0, 0.91, 0.94, 0.98)
+        waves = [
+            (0.46, 0.20, (0.64, 0.78, 0.94), (0.86, 0.92, 0.99), 0.78),
+            (0.58, -0.18, (0.34, 0.58, 0.88), (0.62, 0.80, 0.97), 0.72),
+            (0.70, 0.14, (0.16, 0.42, 0.78), (0.45, 0.70, 0.95), 0.65),
+            (0.84, -0.10, (0.76, 0.86, 0.96), (0.94, 0.97, 1.00), 0.58),
+        ]
     elif mode == "aurora":
-        bg.add_color_stop_rgb(0.0, 0.03, 0.10, 0.16)
-        bg.add_color_stop_rgb(0.5, 0.04, 0.16, 0.25)
-        bg.add_color_stop_rgb(1.0, 0.06, 0.07, 0.18)
-    else:  # minimal
-        bg.add_color_stop_rgb(0.0, 0.08, 0.13, 0.24)
-        bg.add_color_stop_rgb(1.0, 0.05, 0.09, 0.18)
+        bg.add_color_stop_rgb(0.0, 0.03, 0.05, 0.08)
+        bg.add_color_stop_rgb(1.0, 0.04, 0.08, 0.12)
+        waves = [
+            (0.44, 0.22, (0.04, 0.22, 0.28), (0.12, 0.52, 0.54), 0.76),
+            (0.59, -0.18, (0.03, 0.14, 0.26), (0.10, 0.36, 0.54), 0.80),
+            (0.73, 0.16, (0.06, 0.32, 0.38), (0.20, 0.68, 0.64), 0.52),
+        ]
+    elif mode == "minimal":
+        bg.add_color_stop_rgb(0.0, 0.09, 0.11, 0.15)
+        bg.add_color_stop_rgb(1.0, 0.04, 0.06, 0.09)
+        waves = []
+    else:
+        bg.add_color_stop_rgb(0.0, 0.028, 0.042, 0.075)
+        bg.add_color_stop_rgb(0.50, 0.044, 0.068, 0.128)
+        bg.add_color_stop_rgb(1.0, 0.020, 0.030, 0.055)
+        waves = [
+            (0.44, 0.22, (0.04, 0.15, 0.36), (0.16, 0.44, 0.86), 0.84),
+            (0.56, -0.20, (0.05, 0.18, 0.44), (0.24, 0.58, 0.96), 0.76),
+            (0.69, 0.15, (0.02, 0.09, 0.24), (0.10, 0.32, 0.72), 0.88),
+            (0.83, -0.12, (0.06, 0.24, 0.56), (0.34, 0.68, 0.98), 0.46),
+        ]
 
     ctx.set_source(bg)
     ctx.rectangle(0, 0, width, height)
     ctx.fill()
 
-    if mode != "minimal":
-        cx, cy = width * 0.50, height * 0.50
-        # Soft ambient glow
-        glow = cairo.RadialGradient(cx, cy, 40, cx, cy, width * 0.42)
-        if mode == "light":
-            glow.add_color_stop_rgba(0.0, 0.20, 0.56, 0.98, 0.26)
-            glow.add_color_stop_rgba(0.5, 0.36, 0.68, 0.98, 0.12)
-            glow.add_color_stop_rgba(1.0, 0.36, 0.68, 0.98, 0.0)
-        elif mode == "dark":
-            glow.add_color_stop_rgba(0.0, 0.12, 0.45, 0.98, 0.34)
-            glow.add_color_stop_rgba(0.5, 0.22, 0.32, 0.85, 0.14)
-            glow.add_color_stop_rgba(1.0, 0.06, 0.10, 0.20, 0.0)
-        else:
-            glow.add_color_stop_rgba(0.0, 0.06, 0.78, 0.72, 0.30)
-            glow.add_color_stop_rgba(0.5, 0.22, 0.45, 0.95, 0.16)
-            glow.add_color_stop_rgba(1.0, 0.05, 0.08, 0.16, 0.0)
-        ctx.set_source(glow)
-        ctx.arc(cx, cy, width * 0.42, 0, 2 * math.pi)
+    for y_frac, tilt, c_dark, c_lit, alpha in waves:
+        ctx.save()
+        y0 = height * y_frac
+        amp = height * 0.20
+        ctx.move_to(-80, height + 80)
+        ctx.line_to(-80, y0)
+        ctx.curve_to(width * 0.26, y0 - amp * (1.1 - tilt), width * 0.66, y0 + amp * (0.9 + tilt), width + 80, y0 - amp * 0.42)
+        ctx.line_to(width + 80, height + 80)
+        ctx.close_path()
+
+        lg = cairo.LinearGradient(width * 0.15, y0 - amp, width * 0.75, y0 + amp * 1.4)
+        lg.add_color_stop_rgba(0.0, c_lit[0], c_lit[1], c_lit[2], alpha)
+        lg.add_color_stop_rgba(0.28, c_dark[0], c_dark[1], c_dark[2], alpha * 0.92)
+        lg.add_color_stop_rgba(1.0, c_dark[0] * 0.35, c_dark[1] * 0.38, c_dark[2] * 0.48, alpha * 0.98)
+        ctx.set_source(lg)
         ctx.fill()
-
-        # Layered Fluent silk-glass ribbon petals (completely original geometry)
-        petals = [
-            (0.0, 390, 230, (0.04, 0.42, 0.96), (0.22, 0.74, 0.97), 0.78),
-            (0.72, 340, 200, (0.14, 0.39, 0.92), (0.38, 0.65, 0.98), 0.68),
-            (1.48, 310, 175, (0.31, 0.27, 0.90), (0.50, 0.55, 0.97), 0.60),
-            (2.25, 290, 165, (0.02, 0.57, 0.70), (0.20, 0.82, 0.90), 0.58),
-            (3.05, 360, 195, (0.06, 0.33, 0.82), (0.32, 0.72, 0.98), 0.66),
-        ]
-        if mode == "light":
-            petals = [
-                (p[0], p[1], p[2], p[3], p[4], p[5] * 0.72) for p in petals
-            ]
-        elif mode == "aurora":
-            petals = [
-                (0.2, 410, 220, (0.03, 0.66, 0.62), (0.18, 0.85, 0.78), 0.72),
-                (1.1, 360, 190, (0.08, 0.48, 0.90), (0.30, 0.78, 0.98), 0.64),
-                (2.0, 320, 180, (0.36, 0.26, 0.88), (0.60, 0.50, 0.98), 0.58),
-                (2.9, 340, 170, (0.04, 0.58, 0.80), (0.24, 0.88, 0.94), 0.56),
-            ]
-
-        for angle, rx, ry, col1, col2, alpha in petals:
-            ctx.save()
-            ctx.translate(cx, cy + 20)
-            ctx.rotate(angle)
-            ctx.move_to(-rx, 0)
-            ctx.curve_to(-rx * 0.55, -ry * 1.45, rx * 0.55, -ry * 1.25, rx, 0)
-            ctx.curve_to(rx * 0.55, ry * 1.05, -rx * 0.55, ry * 1.35, -rx, 0)
-            ctx.close_path()
-            pg = cairo.LinearGradient(-rx, -ry, rx, ry)
-            pg.add_color_stop_rgba(0.0, col1[0], col1[1], col1[2], alpha)
-            pg.add_color_stop_rgba(0.55, col2[0], col2[1], col2[2], alpha * 0.9)
-            pg.add_color_stop_rgba(1.0, col1[0], col1[1], col1[2], alpha * 0.35)
-            ctx.set_source(pg)
-            ctx.fill_preserve()
-            # Delicate glass rim highlight
-            ctx.set_source_rgba(1, 1, 1, 0.28 if mode != "light" else 0.48)
-            ctx.set_line_width(2.0)
-            ctx.stroke()
-            ctx.restore()
-
-        # Subtle crisp inner luminous rings
-        for r, a in [(96, 0.22), (145, 0.14)]:
-            ctx.save()
-            ctx.set_source_rgba(1, 1, 1, a if mode != "light" else a * 1.3)
-            ctx.set_line_width(1.6)
-            ctx.arc(cx, cy + 20, r, 0, 2 * math.pi)
-            ctx.stroke()
-            ctx.restore()
+        ctx.restore()
 
     surface.write_to_png(str(path))
+    if Image is not None and mode != "minimal":
+        img = Image.open(path).convert("RGB").filter(ImageFilter.GaussianBlur(radius=3.5))
+        img.save(path, optimize=True)
 
 
 def write_wav(path: Path, samples, sample_rate=44100):
@@ -241,84 +380,54 @@ def write_wav(path: Path, samples, sample_rate=44100):
         wf.setframerate(sample_rate)
         frames = bytearray()
         for s in samples:
-            val = max(-1.0, min(1.0, s))
-            frames.extend(struct.pack("<h", int(val * 30000)))
+            frames.extend(struct.pack("<h", int(max(-1.0, min(1.0, s)) * 28000)))
         wf.writeframes(bytes(frames))
 
 
-def synth_note(freq, dur, sr=44100, vol=0.25, decay=4.5):
-    n = int(dur * sr)
-    out = []
-    for i in range(n):
-        t = i / sr
-        env = min(1.0, t / 0.012) * math.exp(-decay * t)
-        val = (
-            0.70 * math.sin(2 * math.pi * freq * t)
-            + 0.22 * math.sin(2 * math.pi * freq * 2.0 * t)
-            + 0.08 * math.sin(2 * math.pi * freq * 3.0 * t)
-        )
-        out.append(val * env * vol)
-    return out
+def synth_note(freq, dur, sr=44100, vol=0.20, decay=4.8):
+    return [
+        (0.75 * math.sin(2 * math.pi * freq * (i / sr)) + 0.25 * math.sin(2 * math.pi * freq * 2.0 * (i / sr)))
+        * min(1.0, (i / sr) / 0.015) * math.exp(-decay * (i / sr)) * vol
+        for i in range(int(dur * sr))
+    ]
 
 
 def mix_at(buf, note, offset_sec, sr=44100):
     off = int(offset_sec * sr)
     for i, s in enumerate(note):
-        idx = off + i
-        if idx < len(buf):
-            buf[idx] += s
+        if off + i < len(buf):
+            buf[off + i] += s
 
 
 def generate_sounds():
     sr = 44100
     sdir = BRAND / "sounds/sanos"
-
-    # Startup chime: gentle major-9th chord arpeggio (C5 - E5 - G5 - D6)
-    startup = [0.0] * int(1.6 * sr)
-    for f, t, d, v in [
-        (523.25, 0.00, 1.3, 0.18),
-        (659.25, 0.11, 1.2, 0.16),
-        (783.99, 0.22, 1.1, 0.16),
-        (1174.66, 0.34, 1.2, 0.14),
-    ]:
-        mix_at(startup, synth_note(f, d, sr, v, 3.2), t, sr)
+    startup = [0.0] * int(1.4 * sr)
+    for f, t, d, v in [(392.0, 0.0, 1.1, 0.14), (493.88, 0.10, 1.0, 0.13), (587.33, 0.20, 0.95, 0.13), (783.99, 0.30, 1.0, 0.12)]:
+        mix_at(startup, synth_note(f, d, sr, v, 3.6), t, sr)
     write_wav(sdir / "startup.wav", startup, sr)
-
-    # Notification ping
-    notif = [0.0] * int(0.45 * sr)
-    mix_at(notif, synth_note(880.0, 0.28, sr, 0.20, 7.0), 0.0, sr)
-    mix_at(notif, synth_note(1318.5, 0.35, sr, 0.16, 6.5), 0.09, sr)
+    notif = [0.0] * int(0.38 * sr)
+    mix_at(notif, synth_note(659.25, 0.24, sr, 0.16, 7.5), 0.0, sr)
+    mix_at(notif, synth_note(987.77, 0.30, sr, 0.12, 7.0), 0.08, sr)
     write_wav(sdir / "notification.wav", notif, sr)
-
-    # Error pulse
-    err = [0.0] * int(0.38 * sr)
-    mix_at(err, synth_note(220.0, 0.18, sr, 0.22, 9.0), 0.0, sr)
-    mix_at(err, synth_note(185.0, 0.22, sr, 0.22, 8.0), 0.14, sr)
+    err = [0.0] * int(0.34 * sr)
+    mix_at(err, synth_note(196.0, 0.16, sr, 0.18, 9.5), 0.0, sr)
+    mix_at(err, synth_note(164.81, 0.20, sr, 0.18, 8.5), 0.12, sr)
     write_wav(sdir / "error.wav", err, sr)
-
-    # Screenshot click
-    snap = []
-    for i in range(int(0.11 * sr)):
-        t = i / sr
-        env = math.exp(-55.0 * t)
-        snap.append((math.sin(2 * math.pi * 1800 * t) * 0.5 + math.sin(2 * math.pi * 420 * t) * 0.5) * env * 0.28)
-    write_wav(sdir / "screenshot.wav", snap, sr)
-
-    # Soft click
-    clk = synth_note(720.0, 0.06, sr, 0.12, 35.0)
-    write_wav(sdir / "click.wav", clk, sr)
+    write_wav(sdir / "screenshot.wav", synth_note(1100.0, 0.08, sr, 0.16, 48.0), sr)
+    write_wav(sdir / "click.wav", synth_note(640.0, 0.045, sr, 0.10, 42.0), sr)
 
 
 def main():
     ensure_dirs()
-    write_app_icons()
-    draw_wallpaper(BRAND / "backgrounds/sanos/sanos-light.png", "light")
-    draw_wallpaper(BRAND / "backgrounds/sanos/sanos-dark.png", "dark")
-    draw_wallpaper(BRAND / "backgrounds/sanos/sanos-aurora.png", "aurora")
-    draw_wallpaper(BRAND / "backgrounds/sanos/sanos-minimal.png", "minimal")
-    draw_wallpaper(BRAND / "grub/themes/sanos/background.png", "dark", 1280, 720)
+    write_icon_system()
+    draw_sculpted_wallpaper(BRAND / "backgrounds/sanos/sanos-dark.png", "dark")
+    draw_sculpted_wallpaper(BRAND / "backgrounds/sanos/sanos-light.png", "light")
+    draw_sculpted_wallpaper(BRAND / "backgrounds/sanos/sanos-aurora.png", "aurora")
+    draw_sculpted_wallpaper(BRAND / "backgrounds/sanos/sanos-minimal.png", "minimal")
+    draw_sculpted_wallpaper(BRAND / "grub/themes/sanos/background.png", "dark", 1280, 720)
     generate_sounds()
-    print("Generated SanOS branding assets successfully.")
+    print("Regenerated polished commercial-grade SanOS Fluent assets.")
 
 
 if __name__ == "__main__":

@@ -1,17 +1,20 @@
-/* SanOS Fluent Dark GTK3 Theme */
-@define-color sanos_accent #3b82f6;
-@define-color sanos_accent_hover #60a5fa;
-@define-color sanos_bg #111827;
-@define-color sanos_surface #1e293b;
-@define-color sanos_surface_2 #273449;
-@define-color sanos_border rgba(255, 255, 255, 0.11);
-@define-color sanos_fg #f1f5f9;
-@define-color sanos_fg_muted #94a3b8;
-@define-color sanos_danger #ef4444;
-@define-color sanos_success #10b981;
+/* SanOS Fluent Dark — Commercial Mica/Acrylic GTK3 Theme */
+@define-color sanos_accent #0078d4;
+@define-color sanos_accent_hover #1a86d9;
+@define-color sanos_accent_text #60cdff;
+@define-color sanos_bg #202020;
+@define-color sanos_surface #2b2b2b;
+@define-color sanos_surface_2 #323232;
+@define-color sanos_surface_3 #3c3c3c;
+@define-color sanos_border rgba(255, 255, 255, 0.08);
+@define-color sanos_border_strong rgba(255, 255, 255, 0.14);
+@define-color sanos_fg #f3f3f3;
+@define-color sanos_fg_muted #b4b4b4;
+@define-color sanos_danger #c42b1c;
+@define-color sanos_success #6ccb5f;
 
 * {
-    font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-family: "Inter", "Noto Sans", "Segoe UI", "DejaVu Sans", sans-serif;
     font-size: 13px;
 }
 
@@ -21,36 +24,38 @@ window, dialog, messagedialog {
 }
 
 headerbar, .titlebar {
-    background-color: rgba(23, 32, 48, 0.96);
+    background-color: #1f1f1f;
     border-bottom: 1px solid @sanos_border;
     color: @sanos_fg;
-    min-height: 38px;
+    min-height: 36px;
     padding: 0 8px;
 }
 
 button {
     background-color: @sanos_surface_2;
     color: @sanos_fg;
-    border: 1px solid @sanos_border;
-    border-radius: 7px;
-    padding: 6px 12px;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    border: 1px solid @sanos_border_strong;
+    border-radius: 4px;
+    padding: 5px 12px;
+    min-height: 28px;
+    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 button:hover {
-    background-color: #334155;
-    border-color: rgba(255, 255, 255, 0.22);
+    background-color: @sanos_surface_3;
+    border-color: rgba(255, 255, 255, 0.20);
 }
 
 button:active {
-    background-color: #1f2a3c;
+    background-color: #272727;
 }
 
 button.suggested-action {
     background-color: @sanos_accent;
     color: #ffffff;
-    border-color: rgba(255, 255, 255, 0.18);
-    font-weight: 600;
+    border-color: rgba(255, 255, 255, 0.12);
+    font-weight: 500;
 }
 
 button.suggested-action:hover {
@@ -69,20 +74,22 @@ button.flat {
 }
 
 button.flat:hover {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: rgba(255, 255, 255, 0.07);
 }
 
 entry, textview text, spinbutton {
-    background-color: #0f172a;
+    background-color: #262626;
     color: @sanos_fg;
-    border: 1px solid @sanos_border;
-    border-radius: 7px;
-    padding: 6px 10px;
+    border: 1px solid @sanos_border_strong;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 4px;
+    padding: 5px 9px;
 }
 
 entry:focus {
-    border-color: @sanos_accent;
-    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.28);
+    background-color: #1f1f1f;
+    border-color: @sanos_border_strong;
+    border-bottom: 2px solid @sanos_accent_text;
 }
 
 list, row, treeview.view, iconview.view {
@@ -91,36 +98,37 @@ list, row, treeview.view, iconview.view {
 }
 
 row:hover {
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, 0.05);
 }
 
 row:selected, treeview.view:selected, iconview.view:selected {
-    background-color: rgba(59, 130, 246, 0.30);
+    background-color: rgba(255, 255, 255, 0.09);
     color: #ffffff;
-    border-radius: 6px;
+    border-radius: 4px;
 }
 
 menu, popover, .popup {
-    background-color: rgba(22, 31, 47, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 10px;
-    padding: 6px;
+    background-color: rgba(44, 44, 44, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 4px;
     color: @sanos_fg;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 
 menuitem {
-    border-radius: 6px;
-    padding: 6px 12px;
+    border-radius: 4px;
+    padding: 6px 10px;
 }
 
 menuitem:hover {
-    background-color: rgba(59, 130, 246, 0.28);
+    background-color: rgba(255, 255, 255, 0.09);
 }
 
 switch {
-    border-radius: 12px;
-    background-color: #334155;
-    border: 1px solid @sanos_border;
+    border-radius: 10px;
+    background-color: #2b2b2b;
+    border: 1px solid rgba(255, 255, 255, 0.42);
 }
 
 switch:checked {
@@ -129,84 +137,81 @@ switch:checked {
 }
 
 scale trough {
-    background-color: #334155;
-    border-radius: 4px;
-    min-height: 5px;
+    background-color: rgba(255, 255, 255, 0.22);
+    border-radius: 2px;
+    min-height: 4px;
 }
 
 scale highlight {
-    background-color: @sanos_accent;
-    border-radius: 4px;
+    background-color: @sanos_accent_text;
+    border-radius: 2px;
 }
 
 scale slider {
-    background-color: #ffffff;
+    background-color: @sanos_accent_text;
     border-radius: 50%;
     min-width: 14px;
     min-height: 14px;
-    border: 2px solid @sanos_accent;
+    border: 3px solid #454545;
 }
 
-scrollbar trough {
-    background-color: transparent;
+progressbar trough {
+    background-color: rgba(255, 255, 255, 0.10);
+    border-radius: 2px;
+    min-height: 4px;
 }
 
+progressbar progress {
+    background-color: @sanos_accent_text;
+    border-radius: 2px;
+}
+
+scrollbar trough { background-color: transparent; }
 scrollbar slider {
-    background-color: rgba(148, 163, 184, 0.35);
-    border-radius: 6px;
-    min-width: 6px;
-    min-height: 6px;
+    background-color: rgba(255, 255, 255, 0.22);
+    border-radius: 3px;
+    min-width: 5px;
+    min-height: 5px;
 }
-
-scrollbar slider:hover {
-    background-color: rgba(148, 163, 184, 0.65);
-}
+scrollbar slider:hover { background-color: rgba(255, 255, 255, 0.40); }
 
 .sanos-card {
     background-color: @sanos_surface;
     border: 1px solid @sanos_border;
-    border-radius: 12px;
-    padding: 14px;
+    border-radius: 6px;
+    padding: 14px 16px;
 }
 
 .sanos-taskbar {
-    background-color: rgba(18, 26, 40, 0.86);
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    background-color: rgba(28, 28, 28, 0.86);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .sanos-taskbar.opaque {
-    background-color: #121a28;
+    background-color: #1c1c1c;
 }
 
 .sanos-start-panel {
-    background-color: rgba(20, 28, 44, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 14px;
+    background-color: rgba(36, 36, 36, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 8px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
 }
 
 .sanos-start-panel.opaque {
-    background-color: #141c2c;
+    background-color: #242424;
 }
 
-/* macOS-inspired smooth spring transitions & dock hover lift */
 .sanos-dock-item {
-    border-radius: 10px;
+    border-radius: 4px;
     padding: 4px 6px;
-    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
-                box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
-                margin-bottom 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .sanos-dock-item:hover {
-    background-color: rgba(255, 255, 255, 0.14);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+    background-color: rgba(255, 255, 255, 0.09);
 }
 
 .sanos-dock-item.bouncing {
-    background-color: rgba(59, 130, 246, 0.28);
+    background-color: rgba(96, 205, 255, 0.16);
 }
-
-.sanos-start-panel, popover, menu {
-    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.44);
-}
-

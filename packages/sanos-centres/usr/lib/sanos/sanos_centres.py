@@ -283,7 +283,10 @@ class CentresWindow(Gtk.Window):
             ("Kernel Binder Support", binder_ok, "Detected" if binder_ok else "Load binder_linux or verify kernel config"),
             ("Available RAM Check", mem_gb >= 3.0, f"{mem_gb:.1f} GB detected (3 GB+ recommended for Android apps)"),
         ]:
-            b.pack_start(Gtk.Label(label=f"{'✓' if ok else '•'} {lbl}: {note}", xalign=0), False, False, 0)
+            row_i = Gtk.Box(spacing=8)
+            row_i.pack_start(Gtk.Image.new_from_icon_name("emblem-ok-symbolic" if ok else "dialog-information-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            row_i.pack_start(Gtk.Label(label=f"{lbl}: {note}", xalign=0), False, False, 0)
+            b.pack_start(row_i, False, False, 0)
 
         sc, tv = log_widget("", 170)
         st = Gtk.Label(label="Android runtime is stopped (0 MB RAM overhead)." if not wd_installed else "Ready", xalign=0)
@@ -325,7 +328,8 @@ class CentresWindow(Gtk.Window):
         for binary, pkg, desc in tools:
             installed = shutil.which(binary) is not None
             r = Gtk.Box(spacing=10)
-            r.pack_start(Gtk.Label(label=f"{'✓' if installed else '○'} {pkg} — {desc}", xalign=0), True, True, 0)
+            r.pack_start(Gtk.Image.new_from_icon_name("emblem-ok-symbolic" if installed else "radio-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            r.pack_start(Gtk.Label(label=f"{pkg} — {desc}", xalign=0), True, True, 0)
             if not installed:
                 ib = Gtk.Button(label="Install")
                 ib.connect("clicked", lambda *_, p=pkg: stream_cmd(["pkexec", "apt-get", "install", "-y", p], tv, st))

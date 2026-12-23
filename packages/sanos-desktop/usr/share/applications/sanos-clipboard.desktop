@@ -2,7 +2,7 @@
 Name=Clipboard History
 Comment=View, pin, and restore copied text offline
 Exec=sanos-clipboard
-Icon=edit-paste
+Icon=sanos-clipboard
 Terminal=false
 Type=Application
 Categories=Utility;
