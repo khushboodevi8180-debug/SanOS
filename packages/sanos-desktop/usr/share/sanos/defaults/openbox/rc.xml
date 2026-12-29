@@ -11,7 +11,9 @@
   <desktops><number>4</number></desktops>
   <keyboard>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>
     <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="W-Tab"><action name="Execute"><command>sanos-mission-control</command></action></keybind>
     <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
     <keybind key="W-Down"><action name="Iconify"/></keybind>
     <keybind key="W-1"><action name="GoToDesktop"><to>1</to></action></keybind>

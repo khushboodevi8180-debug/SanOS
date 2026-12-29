@@ -18,6 +18,8 @@ DEFAULTS = {
     "wallpaper": "/usr/share/backgrounds/sanos/sanos-dark.png",
     "performance_mode": "balanced",  # "power-saver" | "balanced" | "performance"
     "reduced_effects": False,
+    "reduced_motion": False,
+    "animation_quality": "auto",  # "auto" | "full" | "light" | "off"
     "animations": True,
     "macos_animations": True,
     "dock_magnification": True,
@@ -84,7 +86,12 @@ def sync_gtk_settings(cfg: dict) -> None:
     theme_name = "SanOS-Dark" if cfg.get("theme", "dark") == "dark" else "SanOS-Light"
     icon_name = "Papirus-Dark" if cfg.get("theme", "dark") == "dark" else "Papirus-Light"
     prefer_dark = 1 if cfg.get("theme", "dark") == "dark" else 0
-    anim = 1 if (cfg.get("animations", True) and not cfg.get("reduced_effects", False)) else 0
+    anim = 1 if (
+        cfg.get("animations", True)
+        and not cfg.get("reduced_effects", False)
+        and not cfg.get("reduced_motion", False)
+        and cfg.get("animation_quality", "auto") != "off"
+    ) else 0
 
     gtk3_dir = Path.home() / ".config" / "gtk-3.0"
     gtk3_dir.mkdir(parents=True, exist_ok=True)
@@ -134,12 +141,14 @@ def apply_gtk_theme(cfg: dict | None = None):
         if cfg.get("reduced_effects") or not cfg.get("transparency", True):
             raw += (
                 "\n.sanos-taskbar { background-color: "
-                + ("#121a28" if theme == "dark" else "#f3f6fb")
+                + ("#1c1c1c" if theme == "dark" else "#f3f3f3")
                 + "; }\n"
                 ".sanos-start-panel { background-color: "
-                + ("#141c2c" if theme == "dark" else "#fafcff")
+                + ("#242424" if theme == "dark" else "#f9f9f9")
                 + "; }\n"
             )
+        if cfg.get("reduced_motion") or cfg.get("reduced_effects") or cfg.get("animation_quality") == "off":
+            raw += "\n* { transition-duration: 0ms; animation-duration: 0ms; }\n"
         if cfg.get("high_contrast"):
             raw += (
                 "\n* { border-color: #ffffff; }\n"

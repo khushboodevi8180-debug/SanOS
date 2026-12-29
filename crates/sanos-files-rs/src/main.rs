@@ -126,16 +126,86 @@ fn list_dir(path: &Path, show_hidden: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn is_apk_path(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("apk"))
+        .unwrap_or(false)
+}
+
+fn validate_zip_magic(p: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let mut f = fs::File::open(p)?;
+    let mut hdr = [0u8; 4];
+    if f.read(&mut hdr)? < 4 {
+        return Ok(false);
+    }
+    Ok(hdr == [0x50, 0x4B, 0x03, 0x04] || hdr == [0x50, 0x4B, 0x05, 0x06])
+}
+
+fn apk_contains_manifest(p: &Path) -> bool {
+    // Fast scan via unzip -Z1 (standard FOSS utility) when available
+    if let Ok(out) = std::process::Command::new("unzip").args(["-Z1", &p.to_string_lossy()]).output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return text.lines().any(|ln| ln.trim() == "AndroidManifest.xml");
+        }
+    }
+    // Fallback: raw byte search inside ZIP local headers
+    if let Ok(data) = fs::read(p) {
+        return data.windows(b"AndroidManifest.xml".len()).any(|w| w == b"AndroidManifest.xml");
+    }
+    false
+}
+
+fn print_apk_info(p: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let meta = fs::metadata(p)?;
+    let zip_ok = validate_zip_magic(p)?;
+    let manifest_ok = zip_ok && apk_contains_manifest(p);
+    let digest = sha256::hash_file(p, false)?;
+    println!("Path: {}", p.display());
+    println!("Size: {} ({} bytes)", human_size(meta.len()), meta.len());
+    println!("ZIP Header: {}", if zip_ok { "valid" } else { "invalid" });
+    println!("AndroidManifest.xml: {}", if manifest_ok { "present" } else { "missing" });
+    println!("Valid APK: {}", if zip_ok && manifest_ok { "yes" } else { "no" });
+    println!("SHA-256: {}", digest);
+    if !(zip_ok && manifest_ok) {
+        return Err("Invalid or corrupted APK archive.".into());
+    }
+    Ok(())
+}
+
+fn launch_apk_installer(p: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let abs = fs::canonicalize(p)?;
+    if !validate_zip_magic(&abs)? || !apk_contains_manifest(&abs) {
+        return Err("Refusing to launch installer: file is not a valid Android APK archive.".into());
+    }
+    // Always opens GUI requiring explicit user confirmation (never silent install!)
+    let status = std::process::Command::new("sanos-apk-installer")
+        .arg(&abs)
+        .spawn();
+    match status {
+        Ok(_) => {
+            println!("Opened SanOS APK Installer for {}", abs.display());
+            Ok(())
+        }
+        Err(e) => Err(format!("Could not launch sanos-apk-installer: {}", e).into()),
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        println!("sanos-files-rs 1.1.0 — High-performance Rust file manager engine");
+        println!("sanos-files-rs 1.2.0 — High-performance Rust file manager engine");
         println!("Usage:");
         println!("  sanos-files-rs list <dir> [--all]");
         println!("  sanos-files-rs search <dir> <query> [--limit N] [--all]");
         println!("  sanos-files-rs du <dir>");
         println!("  sanos-files-rs sha256 <file>");
         println!("  sanos-files-rs info <path>");
+        println!("  sanos-files-rs apk-info <file.apk>");
+        println!("  sanos-files-rs install-apk <file.apk>");
+        println!("  sanos-files-rs open <path>");
         println!("  sanos-files-rs copy <src> <dst>");
         println!("  sanos-files-rs move <src> <dst>");
         println!("  sanos-files-rs mkdir <dir>");
@@ -183,6 +253,17 @@ fn main() {
             println!("Permissions: {:04o}", m.permissions().mode() & 0o7777);
             Ok(())
         }
+        "apk-info" if args.len() >= 3 => print_apk_info(Path::new(&args[2])),
+        "install-apk" if args.len() >= 3 => launch_apk_installer(Path::new(&args[2])),
+        "open" if args.len() >= 3 => {
+            let p = Path::new(&args[2]);
+            if is_apk_path(p) {
+                launch_apk_installer(p)
+            } else {
+                std::process::Command::new("xdg-open").arg(p).spawn()?;
+                Ok(())
+            }
+        }
         "copy" if args.len() >= 4 => {
             let n = copy_recursive(Path::new(&args[2]), Path::new(&args[3]))?;
             println!("Copied {} file(s).", n);
@@ -214,7 +295,7 @@ fn main() {
             loop {
                 println!("\n[sanos-files-rs] {}", cwd.display());
                 let _ = list_dir(&cwd, false);
-                print!("cmd (cd <dir> | find <q> | sha <f> | q): ");
+                print!("cmd (cd <dir> | find <q> | sha <f> | apk <f> | open <f> | q): ");
                 io::stdout().flush()?;
                 let mut line = String::new();
                 if io::stdin().read_line(&mut line)? == 0 { break; }
@@ -232,6 +313,17 @@ fn main() {
                     }
                     ["sha", f] => {
                         println!("  {}", sha256::hash_file(&cwd.join(f), false)?);
+                    }
+                    ["apk", f] => {
+                        if let Err(e) = print_apk_info(&cwd.join(f)) { eprintln!("  ERROR: {}", e); }
+                    }
+                    ["open", f] => {
+                        let target = cwd.join(f);
+                        if is_apk_path(&target) {
+                            if let Err(e) = launch_apk_installer(&target) { eprintln!("  ERROR: {}", e); }
+                        } else {
+                            let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+                        }
                     }
                     _ => {}
                 }
@@ -256,6 +348,19 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
+    }
+
+    #[test]
+    fn detects_apk_extension_and_rejects_bad_magic() {
+        assert!(is_apk_path(Path::new("demo.apk")));
+        assert!(is_apk_path(Path::new("DEMO.APK")));
+        assert!(!is_apk_path(Path::new("notes.txt")));
+
+        let bad = env::temp_dir().join(format!("sanos_bad_apk_{}.apk", std::process::id()));
+        fs::write(&bad, b"not a zip archive").unwrap();
+        assert!(!validate_zip_magic(&bad).unwrap());
+        assert!(print_apk_info(&bad).is_err());
+        let _ = fs::remove_file(&bad);
     }
 
     #[test]

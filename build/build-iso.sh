@@ -102,8 +102,10 @@ if [ -d "$CHROOT/usr/share/plymouth/themes/sanos" ]; then
   sudo chroot "$CHROOT" plymouth-set-default-theme sanos >/dev/null 2>&1 || true
 fi
 
-# Refresh icon cache and initramfs (including live-boot hooks!)
+# Refresh icon cache, MIME database (.apk association), desktop database, and initramfs
 sudo chroot "$CHROOT" gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+sudo chroot "$CHROOT" update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+sudo chroot "$CHROOT" update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 sudo chroot "$CHROOT" update-initramfs -u -k all
 
 # Clean chroot caches & remove policy-rc.d so installed system runs services normally
@@ -135,17 +137,17 @@ insmod png
 terminal_output gfxterm
 set theme=/boot/grub/themes/sanos/theme.txt
 
-menuentry "Try or Install SanOS 1.2 (Wayland - Recommended)" {
+menuentry "Try or Install SanOS 1.3 (Wayland - Recommended)" {
     linux /live/vmlinuz boot=live components quiet splash username=live user-fullname="SanOS Live User"
     initrd /live/initrd
 }
 
-menuentry "Try or Install SanOS 1.2 (X11 Safe Graphics Fallback)" {
+menuentry "Try or Install SanOS 1.3 (X11 Safe Graphics Fallback)" {
     linux /live/vmlinuz boot=live components nomodeset xforcevesa username=live user-fullname="SanOS Live User"
     initrd /live/initrd
 }
 
-menuentry "SanOS 1.2 (Verbose Diagnostic Boot / Serial)" {
+menuentry "SanOS 1.3 (Verbose Diagnostic Boot / Serial)" {
     linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 username=live
     initrd /live/initrd
 }

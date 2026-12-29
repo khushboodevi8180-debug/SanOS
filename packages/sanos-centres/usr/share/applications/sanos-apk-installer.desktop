@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=SanOS APK Installer
+Comment=Validate and install Android APK packages through Waydroid
+Exec=sanos-apk-installer %f
+Icon=sanos-apk
+Terminal=false
+Type=Application
+Categories=System;Utility;Android;
+MimeType=application/vnd.android.package-archive;
+StartupWMClass=sanos-apk-installer

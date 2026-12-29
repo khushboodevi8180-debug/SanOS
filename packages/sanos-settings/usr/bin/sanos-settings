@@ -231,12 +231,46 @@ class SanOSSettingsWindow(Gtk.Window):
         b2.pack_start(wp_combo, False, False, 0)
         box.pack_start(f2, False, False, 0)
 
-        f3, b3 = card("Effects & Taskbar", "Adjust transparency, animations, and taskbar alignment.")
+        f3, b3 = card("Effects, Motion & Taskbar", "Adjust transparency, Animation Engine profile, Reduce Motion, and taskbar alignment.")
+        try:
+            from sanos_anim import detect_hardware_tier, effective_profile
+            hw = detect_hardware_tier()
+            prof = effective_profile(self.cfg)
+            hw_lbl = Gtk.Label(
+                label=f"Detected: {hw['reason']}  |  Active motion profile: {prof['mode'].upper()} ({prof['duration_ms']} ms)",
+                xalign=0,
+            )
+            hw_lbl.set_line_wrap(True)
+            hw_lbl.set_opacity(0.75)
+            b3.pack_start(hw_lbl, False, False, 2)
+        except Exception:
+            pass
+
+        aq_row = Gtk.Box(spacing=10)
+        aq_row.pack_start(Gtk.Label(label="Animation quality:", xalign=0), True, True, 0)
+        aq_cb = Gtk.ComboBoxText()
+        aq_cb.append("auto", "Auto (matches hardware)")
+        aq_cb.append("full", "Full (GPU-accelerated)")
+        aq_cb.append("light", "Light (low-end hardware)")
+        aq_cb.append("off", "Off")
+        aq_cb.set_active_id(self.cfg.get("animation_quality", "auto"))
+
+        def _on_aq(c):
+            self.cfg["animation_quality"] = c.get_active_id()
+            self._apply_cfg()
+            if shutil.which("sanos-animctl"):
+                subprocess.Popen(["sanos-animctl", "apply"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        aq_cb.connect("changed", _on_aq)
+        aq_row.pack_end(aq_cb, False, False, 0)
+        b3.pack_start(aq_row, False, False, 0)
+
         for key, label in [
             ("transparency", "Acrylic-like transparency"),
-            ("animations", "Smooth lightweight animations"),
-            ("macos_animations", "macOS-style spring & bounce animations"),
-            ("dock_magnification", "Dock icon magnification on hover"),
+            ("animations", "Smooth fluid animations"),
+            ("macos_animations", "macOS-inspired motion curves"),
+            ("dock_magnification", "Dock icon hover magnification"),
+            ("reduced_motion", "Reduce Motion (disables animations system-wide)"),
             ("reduced_effects", "Reduced-effects mode (best for 2 GB RAM / older GPUs)"),
             ("show_desktop_icons", "Show desktop shortcuts"),
             ("sounds_enabled", "System sounds"),
@@ -244,8 +278,15 @@ class SanOSSettingsWindow(Gtk.Window):
             hr = Gtk.Box()
             hr.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
             sw = Gtk.Switch()
-            sw.set_active(bool(self.cfg.get(key, True)))
-            sw.connect("notify::active", lambda s, _, k=key: (self.cfg.__setitem__(k, s.get_active()), self._apply_cfg()))
+            sw.set_active(bool(self.cfg.get(key, True if key not in ("reduced_motion", "reduced_effects") else False)))
+
+            def _on_sw(s, _, k=key):
+                self.cfg[k] = s.get_active()
+                self._apply_cfg()
+                if k in ("reduced_motion", "reduced_effects", "animations") and shutil.which("sanos-animctl"):
+                    subprocess.Popen(["sanos-animctl", "apply"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            sw.connect("notify::active", _on_sw)
             hr.pack_end(sw, False, False, 0)
             b3.pack_start(hr, False, False, 0)
 

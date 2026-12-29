@@ -212,6 +212,22 @@ scrollbar slider:hover { background-color: rgba(255, 255, 255, 0.40); }
     background-color: rgba(255, 255, 255, 0.09);
 }
 
-.sanos-dock-item.bouncing {
+.sanos-dock-item.bouncing,
+.sanos-dock-item.sanos-launch-active {
     background-color: rgba(96, 205, 255, 0.16);
 }
+
+.sanos-mc-backdrop {
+    background-color: rgba(16, 18, 24, 0.78);
+}
+
+.sanos-mc-active {
+    border: 1.5px solid #60cdff;
+    background-color: rgba(43, 43, 43, 0.96);
+}
+
+entry, menuitem, row, notebook tab {
+    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+

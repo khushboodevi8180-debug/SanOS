@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""SanOS APK Installer — Native GTK3 Android package installer & manager via Waydroid.
+
+Features:
+- Double-click / right-click / CLI / Drag-and-Drop .apk loading
+- Real APK validation (ZIP, AndroidManifest.xml AXML parsing, ABI compatibility, signature, SHA-256)
+- Displays extracted app icon, name, package, version, SDK levels, and requested permissions
+- Mandatory explicit user confirmation before any install/update/uninstall
+- Real Waydroid package manager integration (never simulates installation or fakes success)
+- Automatic FreeDesktop .desktop launcher registration with windowed + fullscreen actions
+- Manage installed Android apps: Launch (Windowed), Fullscreen, Update, Uninstall
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.parse
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, launch_app
+from sanos_apk_parser import (
+    ApkMetadata,
+    check_waydroid_runtime,
+    inspect_apk,
+    list_installed_waydroid_apps,
+    register_android_desktop_entry,
+    unregister_android_desktop_entry,
+)
+
+try:
+    from sanos_anim import fade_in_window
+except Exception:
+    fade_in_window = None
+
+
+def human_size(num: int) -> str:
+    val = float(num)
+    for unit in ("B", "KB", "MB", "GB"):
+        if val < 1024.0:
+            return f"{val:.0f} {unit}" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return f"{val:.1f} TB"
+
+
+def load_app_icon(path_str: str, size: int = 56) -> GdkPixbuf.Pixbuf | None:
+    for candidate in (
+        path_str,
+        f"/usr/share/icons/hicolor/256x256/apps/sanos-apk.png",
+        f"/usr/share/icons/hicolor/scalable/apps/sanos-apk.svg",
+    ):
+        if candidate and os.path.exists(candidate):
+            try:
+                return GdkPixbuf.Pixbuf.new_from_file_at_scale(candidate, size, size, True)
+            except Exception:
+                continue
+    return None
+
+
+class ApkInstallerWindow(Gtk.Window):
+    def __init__(self, initial_apk: str | None = None, manage_mode: bool = False):
+        super().__init__(title="SanOS APK Installer")
+        self.set_default_size(680, 600)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-apk")
+
+        self.meta: ApkMetadata | None = None
+        self.installed_pkgs: set[str] = set()
+        self.runtime = check_waydroid_runtime()
+        self._busy = False
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        # Header
+        hdr = Gtk.Box(spacing=12)
+        hdr.set_border_width(14)
+        pb = load_app_icon("", 32)
+        if pb:
+            hdr.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+        hv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        t = Gtk.Label(xalign=0)
+        t.set_markup("<span size='large' weight='bold'>SanOS APK Installer</span>")
+        sub = Gtk.Label(label="Install, update, launch, and manage Android applications via Waydroid", xalign=0)
+        sub.set_opacity(0.68)
+        hv.pack_start(t, False, False, 0)
+        hv.pack_start(sub, False, False, 0)
+        hdr.pack_start(hv, True, True, 0)
+        root.pack_start(hdr, False, False, 0)
+        root.pack_start(Gtk.Separator(), False, False, 0)
+
+        self.nb = Gtk.Notebook()
+        root.pack_start(self.nb, True, True, 0)
+
+        self.nb.append_page(self._build_install_tab(), Gtk.Label(label="Install Package"))
+        self.nb.append_page(self._build_manage_tab(), Gtk.Label(label="Installed Apps"))
+        self.nb.connect("switch-page", lambda _nb, _p, idx: self.refresh_installed_tab() if idx == 1 else None)
+
+        # Drag-and-drop support across the entire window
+        targets = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
+        self.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
+        self.connect("drag-data-received", self._on_drag_received)
+
+        if manage_mode:
+            self.nb.set_current_page(1)
+        if initial_apk:
+            self.load_apk(initial_apk)
+        self._update_runtime_banner()
+
+    # ---------- INSTALL TAB ----------
+    def _build_install_tab(self) -> Gtk.Widget:
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(16)
+        sc.add(box)
+
+        # Dropzone / File chooser bar
+        drop_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        drop_card.get_style_context().add_class("sanos-card")
+        drop_lbl = Gtk.Label(label="Drop an .apk file anywhere in this window, or choose a file:", xalign=0)
+        drop_lbl.set_line_wrap(True)
+        drop_card.pack_start(drop_lbl, True, True, 0)
+        browse_btn = Gtk.Button(label="Browse APK...")
+        browse_btn.connect("clicked", self._on_browse)
+        drop_card.pack_end(browse_btn, False, False, 0)
+        box.pack_start(drop_card, False, False, 0)
+
+        # Runtime readiness card
+        rt_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        rt_card.get_style_context().add_class("sanos-card")
+        self.rt_icon = Gtk.Image.new_from_icon_name("dialog-information-symbolic", Gtk.IconSize.MENU)
+        self.rt_lbl = Gtk.Label(xalign=0)
+        self.rt_lbl.set_line_wrap(True)
+        rt_card.pack_start(self.rt_icon, False, False, 0)
+        rt_card.pack_start(self.rt_lbl, True, True, 0)
+        self.rt_btn = Gtk.Button(label="Open Android Centre")
+        self.rt_btn.connect("clicked", lambda *_: launch_app("sanos-android-centre"))
+        rt_card.pack_end(self.rt_btn, False, False, 0)
+        box.pack_start(rt_card, False, False, 0)
+
+        # APK Metadata card
+        meta_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        meta_card.get_style_context().add_class("sanos-card")
+        top = Gtk.Box(spacing=14)
+        self.app_icon_img = Gtk.Image()
+        pb = load_app_icon("", 52)
+        if pb:
+            self.app_icon_img.set_from_pixbuf(pb)
+        top.pack_start(self.app_icon_img, False, False, 0)
+        info_v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.app_name_lbl = Gtk.Label(label="No APK selected", xalign=0)
+        self.app_name_lbl.set_markup("<b>No APK selected</b>")
+        self.pkg_lbl = Gtk.Label(label="Select a valid Android package to inspect details.", xalign=0)
+        self.pkg_lbl.set_opacity(0.72)
+        self.ver_lbl = Gtk.Label(xalign=0)
+        self.ver_lbl.set_opacity(0.78)
+        info_v.pack_start(self.app_name_lbl, False, False, 0)
+        info_v.pack_start(self.pkg_lbl, False, False, 0)
+        info_v.pack_start(self.ver_lbl, False, False, 0)
+        top.pack_start(info_v, True, True, 0)
+        meta_card.pack_start(top, False, False, 0)
+
+        self.details_grid = Gtk.Grid(row_spacing=4, column_spacing=14)
+        meta_card.pack_start(self.details_grid, False, False, 0)
+
+        self.warn_lbl = Gtk.Label(xalign=0)
+        self.warn_lbl.set_line_wrap(True)
+        meta_card.pack_start(self.warn_lbl, False, False, 0)
+
+        # Permissions expander
+        self.perm_exp = Gtk.Expander(label="Requested Permissions (0)")
+        self.perm_tv = Gtk.TextView()
+        self.perm_tv.set_editable(False)
+        self.perm_tv.set_monospace(True)
+        psc = Gtk.ScrolledWindow()
+        psc.set_size_request(-1, 90)
+        psc.add(self.perm_tv)
+        self.perm_exp.add(psc)
+        meta_card.pack_start(self.perm_exp, False, False, 0)
+        box.pack_start(meta_card, False, False, 0)
+
+        # Explicit user confirmation (never silent!)
+        self.confirm_chk = Gtk.CheckButton(
+            label="I verify this APK source and explicitly authorize installing it via Waydroid."
+        )
+        self.confirm_chk.connect("toggled", lambda *_: self._sync_install_btn())
+        box.pack_start(self.confirm_chk, False, False, 0)
+
+        # Action row
+        act = Gtk.Box(spacing=10)
+        self.progress = Gtk.ProgressBar()
+        self.progress.set_show_text(True)
+        self.progress.set_text("Waiting for confirmation")
+        act.pack_start(self.progress, True, True, 0)
+
+        self.launch_btn = Gtk.Button(label="Launch")
+        self.launch_btn.set_sensitive(False)
+        self.launch_btn.connect("clicked", self._on_launch_current)
+        act.pack_end(self.launch_btn, False, False, 0)
+
+        self.install_btn = Gtk.Button(label="Install Application")
+        self.install_btn.get_style_context().add_class("suggested-action")
+        self.install_btn.set_sensitive(False)
+        self.install_btn.connect("clicked", self._on_install_clicked)
+        act.pack_end(self.install_btn, False, False, 0)
+        box.pack_start(act, False, False, 0)
+
+        # Real Waydroid output log
+        log_exp = Gtk.Expander(label="Installation Output Log")
+        self.log_tv = Gtk.TextView()
+        self.log_tv.set_editable(False)
+        self.log_tv.set_monospace(True)
+        lsc = Gtk.ScrolledWindow()
+        lsc.set_size_request(-1, 105)
+        lsc.add(self.log_tv)
+        log_exp.add(lsc)
+        box.pack_start(log_exp, False, False, 0)
+
+        return sc
+
+    # ---------- MANAGE TAB ----------
+    def _build_manage_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(16)
+
+        bar = Gtk.Box(spacing=8)
+        self.mgr_status = Gtk.Label(label="Querying Waydroid...", xalign=0)
+        bar.pack_start(self.mgr_status, True, True, 0)
+        ref_btn = Gtk.Button(label="Refresh")
+        ref_btn.connect("clicked", lambda *_: self.refresh_installed_tab())
+        bar.pack_end(ref_btn, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        self.mgr_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        sc.add(self.mgr_list)
+        box.pack_start(sc, True, True, 0)
+        return box
+
+    def _update_runtime_banner(self):
+        self.runtime = check_waydroid_runtime()
+        if not self.runtime["installed"]:
+            self.rt_icon.set_from_icon_name("dialog-warning-symbolic", Gtk.IconSize.MENU)
+            self.rt_lbl.set_text(
+                "Waydroid runtime is not installed. APK metadata validation works offline, "
+                "but installing Android apps requires Waydroid."
+            )
+            self.rt_btn.set_label("Open Android Centre")
+            self.rt_btn.show()
+        elif not self.runtime["initialized"]:
+            self.rt_icon.set_from_icon_name("dialog-warning-symbolic", Gtk.IconSize.MENU)
+            self.rt_lbl.set_text("Waydroid is installed but not initialized. Initialize it in Android Centre before installing APKs.")
+            self.rt_btn.show()
+        elif not self.runtime["wayland"]:
+            self.rt_icon.set_from_icon_name("dialog-error-symbolic", Gtk.IconSize.MENU)
+            self.rt_lbl.set_text("Waydroid requires a Wayland session (SanOS Wayland). Switch session at login.")
+            self.rt_btn.hide()
+        else:
+            ok, apps, _ = list_installed_waydroid_apps()
+            if ok:
+                self.installed_pkgs = {a["package"] for a in apps}
+            self.rt_icon.set_from_icon_name("emblem-ok-symbolic", Gtk.IconSize.MENU)
+            self.rt_lbl.set_text("Waydroid Android runtime is ready.")
+            self.rt_btn.hide()
+        self._sync_install_btn()
+
+    def _on_browse(self, _btn):
+        dlg = Gtk.FileChooserDialog(
+            title="Select Android APK Package",
+            parent=self,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        flt = Gtk.FileFilter()
+        flt.set_name("Android APK Packages (*.apk)")
+        flt.add_pattern("*.apk")
+        dlg.add_filter(flt)
+        if dlg.run() == Gtk.ResponseType.OK:
+            self.load_apk(dlg.get_filename())
+        dlg.destroy()
+
+    def _on_drag_received(self, _w, ctx, _x, _y, data, _info, time):
+        uris = data.get_uris()
+        handled = False
+        if uris:
+            p = urllib.parse.unquote(urllib.parse.urlparse(uris[0]).path)
+            if p and os.path.isfile(p):
+                self.nb.set_current_page(0)
+                self.load_apk(p)
+                handled = True
+        ctx.finish(handled, False, time)
+
+    def load_apk(self, path: str):
+        self.confirm_chk.set_active(False)
+        self.launch_btn.set_sensitive(False)
+        self.log_tv.get_buffer().set_text("")
+        meta = inspect_apk(path)
+        self.meta = meta
+
+        pb = load_app_icon(meta.icon_path, 56)
+        if pb:
+            self.app_icon_img.set_from_pixbuf(pb)
+
+        for ch in self.details_grid.get_children():
+            self.details_grid.remove(ch)
+
+        if not meta.valid:
+            self.app_name_lbl.set_markup("<b>Invalid or Incompatible APK</b>")
+            self.pkg_lbl.set_text(meta.error)
+            self.ver_lbl.set_text("")
+            self.warn_lbl.set_text("")
+            self.perm_exp.set_label("Requested Permissions (0)")
+            self.perm_tv.get_buffer().set_text("")
+            self.progress.set_text("Cannot install invalid APK")
+            self._sync_install_btn()
+            return
+
+        self.app_name_lbl.set_markup(f"<span size='large' weight='bold'>{GLib.markup_escape_text(meta.app_name)}</span>")
+        self.pkg_lbl.set_text(meta.package_name or "Package name unavailable")
+        ver_str = f"Version {meta.version_name or 'Unknown'}"
+        if meta.version_code:
+            ver_str += f" (build {meta.version_code})"
+        self.ver_lbl.set_text(ver_str)
+
+        rows = [
+            ("File Size:", human_size(meta.size_bytes)),
+            ("SDK Range:", f"Min {meta.min_sdk or '?'} / Target {meta.target_sdk or '?'}"),
+            ("Native ABIs:", ", ".join(meta.abis) if meta.abis else "Universal (Java/Kotlin)"),
+            ("Architecture:", "Compatible" if meta.abi_compatible else "ARM-only (requires translation layer)"),
+            ("Signature:", meta.sign_info),
+            ("SHA-256:", (meta.sha256[:28] + "...") if meta.sha256 else "N/A"),
+        ]
+        for i, (k, v) in enumerate(rows):
+            kl = Gtk.Label(xalign=0)
+            kl.set_markup(f"<b>{GLib.markup_escape_text(k)}</b>")
+            vl = Gtk.Label(label=v, xalign=0)
+            vl.set_ellipsize(Pango.EllipsizeMode.END)
+            self.details_grid.attach(kl, 0, i, 1, 1)
+            self.details_grid.attach(vl, 1, i, 1, 1)
+        self.details_grid.show_all()
+
+        self.warn_lbl.set_text("\n".join(meta.warnings))
+        self.perm_exp.set_label(f"Requested Permissions ({len(meta.permissions)})")
+        self.perm_tv.get_buffer().set_text("\n".join(meta.permissions) if meta.permissions else "No explicit uses-permission entries.")
+
+        self.progress.set_fraction(0.0)
+        self.progress.set_text("Review details and confirm to install")
+        self._sync_install_btn()
+
+    def _sync_install_btn(self):
+        can_install = (
+            self.meta is not None
+            and self.meta.valid
+            and self.runtime.get("ready", False)
+            and self.confirm_chk.get_active()
+            and not self._busy
+        )
+        self.install_btn.set_sensitive(can_install)
+        if self.meta and self.meta.package_name and self.meta.package_name in self.installed_pkgs:
+            self.install_btn.set_label("Update Application")
+        else:
+            self.install_btn.set_label("Install Application")
+
+    def _append_log(self, text: str):
+        buf = self.log_tv.get_buffer()
+        buf.insert(buf.get_end_iter(), text)
+
+    def _on_install_clicked(self, _btn):
+        if not self.meta or not self.meta.valid or not self.confirm_chk.get_active():
+            return
+        self._busy = True
+        self._sync_install_btn()
+        self.progress.set_fraction(0.08)
+        self.progress.set_text("Starting Waydroid package installation...")
+        apk_path = self.meta.path
+        pkg_name = self.meta.package_name
+        app_name = self.meta.app_name
+        icon_path = self.meta.icon_path
+        self.log_tv.get_buffer().set_text(f"$ waydroid app install {apk_path}\n")
+
+        def pulse():
+            if self._busy:
+                self.progress.pulse()
+                return True
+            return False
+
+        GLib.timeout_add(160, pulse)
+
+        def worker():
+            try:
+                if not shutil.which("waydroid"):
+                    raise FileNotFoundError("Waydroid is not installed on this system.")
+                proc = subprocess.Popen(
+                    ["waydroid", "app", "install", apk_path],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                for line in proc.stdout:
+                    GLib.idle_add(self._append_log, line)
+                rc = proc.wait()
+            except Exception as exc:
+                rc = 1
+                GLib.idle_add(self._append_log, f"\nERROR: {exc}\n")
+
+            verified = False
+            if rc == 0:
+                ok, apps, _ = list_installed_waydroid_apps()
+                if ok:
+                    self.installed_pkgs = {a["package"] for a in apps}
+                    verified = (not pkg_name) or (pkg_name in self.installed_pkgs)
+                if verified and pkg_name:
+                    register_android_desktop_entry(pkg_name, app_name, icon_path)
+
+            def finish():
+                self._busy = False
+                if rc == 0 and verified:
+                    self.progress.set_fraction(1.0)
+                    self.progress.set_text("Installed and registered in SanOS launcher.")
+                    self.launch_btn.set_sensitive(bool(pkg_name))
+                elif rc == 0 and not verified:
+                    self.progress.set_fraction(0.0)
+                    self.progress.set_text("Install returned 0 but package was not found in Waydroid app list.")
+                else:
+                    self.progress.set_fraction(0.0)
+                    self.progress.set_text(f"Installation failed (exit code {rc}). Review log.")
+                    dlg = Gtk.MessageDialog(
+                        transient_for=self,
+                        modal=True,
+                        message_type=Gtk.MessageType.ERROR,
+                        buttons=Gtk.ButtonsType.OK,
+                        text=f"Android APK installation failed (exit code {rc}).",
+                    )
+                    dlg.format_secondary_text("Review the Installation Output Log for exact Waydroid package manager errors.")
+                    dlg.run()
+                    dlg.destroy()
+                self._sync_install_btn()
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_launch_current(self, _btn):
+        if self.meta and self.meta.package_name:
+            launch_app(f"sanos-android-launch {self.meta.package_name}")
+
+    def refresh_installed_tab(self):
+        for c in self.mgr_list.get_children():
+            self.mgr_list.remove(c)
+        ok, apps, msg = list_installed_waydroid_apps()
+        self.mgr_status.set_text(f"{msg}" if ok else f"Runtime unavailable: {msg}")
+        if not ok or not apps:
+            empty = Gtk.Label(
+                label="No Android apps available (ensure Waydroid is installed and running)." if not ok else "No Android apps installed yet.",
+                xalign=0,
+            )
+            empty.set_opacity(0.68)
+            self.mgr_list.pack_start(empty, False, False, 8)
+            self.mgr_list.show_all()
+            return
+        for app in apps:
+            card = Gtk.Box(spacing=10)
+            card.get_style_context().add_class("sanos-card")
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            tl = Gtk.Label(xalign=0)
+            tl.set_markup(f"<b>{GLib.markup_escape_text(app['name'])}</b>")
+            pl = Gtk.Label(label=app["package"], xalign=0)
+            pl.set_opacity(0.65)
+            v.pack_start(tl, False, False, 0)
+            v.pack_start(pl, False, False, 0)
+            card.pack_start(v, True, True, 0)
+
+            b_win = Gtk.Button(label="Launch")
+            b_win.get_style_context().add_class("suggested-action")
+            b_win.connect("clicked", lambda *_, p=app["package"]: launch_app(f"sanos-android-launch {p} --windowed"))
+            b_fs = Gtk.Button(label="Fullscreen")
+            b_fs.connect("clicked", lambda *_, p=app["package"]: launch_app(f"sanos-android-launch {p} --fullscreen"))
+            b_rm = Gtk.Button(label="Uninstall")
+            b_rm.get_style_context().add_class("destructive-action")
+            b_rm.connect("clicked", lambda *_, a=app: self._confirm_uninstall(a))
+            card.pack_end(b_rm, False, False, 0)
+            card.pack_end(b_fs, False, False, 0)
+            card.pack_end(b_win, False, False, 0)
+            self.mgr_list.pack_start(card, False, False, 0)
+        self.mgr_list.show_all()
+
+    def _confirm_uninstall(self, app: dict):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=f"Uninstall {app['name']}?",
+        )
+        dlg.format_secondary_text(f"This removes {app['package']} from Waydroid and removes its SanOS launcher entry.")
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.YES:
+            return
+        r = subprocess.run(["waydroid", "app", "remove", app["package"]], capture_output=True, text=True)
+        if r.returncode == 0:
+            unregister_android_desktop_entry(app["package"])
+            self.refresh_installed_tab()
+        else:
+            err = Gtk.MessageDialog(
+                transient_for=self,
+                modal=True,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.OK,
+                text=f"Failed to uninstall {app['package']}",
+            )
+            err.format_secondary_text((r.stderr or r.stdout).strip())
+            err.run()
+            err.destroy()
+
+
+def main():
+    apply_gtk_theme()
+    manage = "--manage" in sys.argv
+    apk_arg = next((a for a in sys.argv[1:] if not a.startswith("--")), None)
+    win = ApkInstallerWindow(initial_apk=apk_arg, manage_mode=manage)
+    win.connect("destroy", Gtk.main_quit)
+    if fade_in_window:
+        fade_in_window(win)
+    else:
+        win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Workspaces
+Comment=Mission Control-inspired virtual desktop overview
+Exec=sanos-mission-control
+Icon=sanos-widgets
+Terminal=false
+Type=Application
+Categories=System;Utility;

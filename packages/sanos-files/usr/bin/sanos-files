@@ -56,6 +56,8 @@ def detect_usb_mounts() -> list[tuple[str, Path]]:
 def icon_for_path(p: Path) -> str:
     if p.is_dir():
         return "sanos-folder"
+    if p.suffix.lower() == ".apk":
+        return "sanos-apk"
     if p.suffix.lower() in (".iso", ".img"):
         return "sanos-file-iso"
     mime, _ = mimetypes.guess_type(str(p))
@@ -206,6 +208,8 @@ class FileTab(Gtk.Box):
         target = Path(row[5])
         if target.is_dir():
             self.navigate(target)
+        elif target.suffix.lower() == ".apk":
+            launch_app(f'sanos-apk-installer "{target}"')
         else:
             launch_app(f'xdg-open "{target}"')
 
@@ -231,8 +235,27 @@ class FileTab(Gtk.Box):
             if not src.exists():
                 continue
             dst = self.current_path / src.name
+            if src.is_file() and src.suffix.lower() == ".apk" and dst == src:
+                launch_app(f'sanos-apk-installer "{src}"')
+                continue
             if dst == src:
                 continue
+            if src.is_file() and src.suffix.lower() == ".apk":
+                dlg = Gtk.MessageDialog(
+                    transient_for=self.app,
+                    modal=True,
+                    message_type=Gtk.MessageType.QUESTION,
+                    buttons=Gtk.ButtonsType.NONE,
+                    text=f"Android APK dropped: {src.name}",
+                )
+                dlg.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Copy Here", Gtk.ResponseType.NO, "Open APK Installer", Gtk.ResponseType.YES)
+                resp = dlg.run()
+                dlg.destroy()
+                if resp == Gtk.ResponseType.YES:
+                    launch_app(f'sanos-apk-installer "{src}"')
+                    continue
+                if resp != Gtk.ResponseType.NO:
+                    continue
             try:
                 if move:
                     shutil.move(str(src), str(dst))
@@ -501,6 +524,24 @@ class SanOSFilesWindow(Gtk.Window):
             if p.is_file() and mime and mime.startswith("image/"):
                 pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(p), 185, 185, True)
                 self.prev_img.set_from_pixbuf(pb)
+            elif p.is_file() and p.suffix.lower() == ".apk":
+                try:
+                    sys.path.insert(0, "/usr/lib/sanos")
+                    from sanos_apk_parser import inspect_apk
+                    m = inspect_apk(p)
+                    if m.valid:
+                        if m.icon_path and os.path.exists(m.icon_path):
+                            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(m.icon_path, 72, 72, True)
+                            self.prev_img.set_from_pixbuf(pb)
+                        info.append(f"\nApp: {m.app_name}")
+                        info.append(f"Package: {m.package_name or 'N/A'}")
+                        info.append(f"Version: {m.version_name or 'N/A'}")
+                        info.append(f"ABI: {', '.join(m.abis) if m.abis else 'Universal'}")
+                        info.append(f"Sign: {m.sign_info}")
+                    else:
+                        info.append(f"\nInvalid APK: {m.error}")
+                except Exception as exc:
+                    info.append(f"\nAPK check error: {exc}")
             elif p.is_file() and (mime and mime.startswith("text/") or p.suffix in (".py", ".sh", ".md", ".json", ".xml", ".txt", ".conf", ".css", ".log")):
                 snippet = p.read_text(encoding="utf-8", errors="replace")[:500]
                 info.append("\n--- Snippet ---\n" + snippet)
@@ -519,7 +560,10 @@ class SanOSFilesWindow(Gtk.Window):
 
         if sel:
             p = sel[0]
-            add("Open", lambda: tab.navigate(p) if p.is_dir() else launch_app(f'xdg-open "{p}"'))
+            if p.is_file() and p.suffix.lower() == ".apk":
+                add("Install Android App (APK)...", lambda: launch_app(f'sanos-apk-installer "{p}"'))
+                menu.append(Gtk.SeparatorMenuItem())
+            add("Open", lambda: tab.navigate(p) if p.is_dir() else (launch_app(f'sanos-apk-installer "{p}"') if p.suffix.lower() == ".apk" else launch_app(f'xdg-open "{p}"')))
             add("Open Terminal Here", lambda: launch_app(f'xfce4-terminal --working-directory="{p if p.is_dir() else tab.current_path}"'))
             menu.append(Gtk.SeparatorMenuItem())
             add("Cut", lambda: self._clip(sel, cut=True))

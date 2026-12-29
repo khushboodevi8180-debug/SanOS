@@ -285,6 +285,22 @@ def write_icon_system():
         """,
     )
 
+    # 17b. APK Package — crisp Fluent slate/emerald Android installer package cube
+    write_svg(
+        "sanos-apk",
+        defs="""
+        <linearGradient id="apkg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#059669"/></linearGradient>
+        <linearGradient id="apkg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1e293b"/><stop offset="1" stop-color="#0f172a"/></linearGradient>
+        """,
+        body="""
+        <path d="M12 10h26l14 14v30a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4z" fill="url(#apkg2)" stroke="#475569" stroke-width="1.2"/>
+        <path d="M38 10v14h14" fill="#334155"/>
+        <rect x="18" y="28" width="28" height="20" rx="3" fill="url(#apkg1)"/>
+        <path d="M32 32v9m-4-3.5l4 4 4-4" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="18" y="18" width="14" height="3.2" rx="1.2" fill="#34d399" opacity="0.9"/>
+        """,
+    )
+
     # 18. Gaming — sleek modern game controller silhouette
     write_svg(
         "sanos-gaming",

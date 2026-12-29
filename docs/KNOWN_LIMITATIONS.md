@@ -1,4 +1,4 @@
-# SanOS 1.0 — Known Limitations & Transparency Notes
+# SanOS 1.3 — Known Limitations & Transparency Notes
 
 To remain honest and accurate about what is verified versus hardware-dependent:
 
@@ -7,4 +7,6 @@ To remain honest and accurate about what is verified versus hardware-dependent:
 3. **No Hardware KVM in Sandbox**: ISO boot testing in this cloud environment uses QEMU TCG software emulation rather than bare-metal or KVM virtualization. Real-hardware testing on Intel/AMD laptops and USB sticks is recommended before production deployment.
 4. **Live-to-Disk Testing Scope**: The installer backend (`sanos-install-backend`) has been validated via automated safety-guard and `--dry-run` UEFI plan checks; performing an interactive end-to-end wipe/install against a virtual QCOW2 disk or spare VM is recommended before installing onto a PC containing important data.
 5. **Dual-Boot Resizing**: Manual partitioning launches `gparted` so users can safely resize existing NTFS/ext4 partitions before selecting the target SanOS root/EFI partitions.
-6. **Boot Splash / Rounded Corners**: Rounded window corners are supported on Wayland (`labwc` `cornerRadius: 10`); X11 Openbox fallback renders clean flat borders for maximum compatibility and lower CPU usage.
+6. **Boot Splash / Rounded Corners**: Rounded window corners and blur depend on compositor/GPU support (`labwc` `cornerRadius: 10` on Wayland; `picom` GLX `dual_kawase` blur on X11 when `/dev/dri/renderD*` is present). Low-end or software-rendered systems automatically switch to `picom-lite.conf` (fade-only, no blur/shadows) or `off` when Reduce Motion / Power Saver is enabled.
+7. **Native APK Installation & Waydroid Runtime**: `sanos-apk-installer` uses a pure-Python AXML parser for local inspection/validation without needing Waydroid installed, and optionally enriches metadata via `aapt2`/`aapt`. Actual Android app installation, launching, and uninstallation require a Waydroid-initialized system with kernel `binder` support and a compatible GPU/Wayland session; ARM-only APKs on `x86_64` are flagged during inspection unless an ARM translation layer is configured.
+

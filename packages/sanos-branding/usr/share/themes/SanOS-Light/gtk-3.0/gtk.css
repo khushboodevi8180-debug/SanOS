@@ -158,4 +158,14 @@ scale slider {
 }
 
 .sanos-dock-item:hover { background-color: rgba(0, 0, 0, 0.06); }
-.sanos-dock-item.bouncing { background-color: rgba(0, 103, 192, 0.14); }
+.sanos-dock-item.bouncing,
+.sanos-dock-item.sanos-launch-active { background-color: rgba(0, 103, 192, 0.14); }
+
+.sanos-mc-backdrop { background-color: rgba(236, 240, 245, 0.82); }
+.sanos-mc-active { border: 1.5px solid #0067c0; background-color: rgba(255, 255, 255, 0.98); }
+
+entry, menuitem, row, notebook tab {
+    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+

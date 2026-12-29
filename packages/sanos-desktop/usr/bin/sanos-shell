@@ -53,6 +53,12 @@ from sanos_config import (
     play_sound,
     save_config,
 )
+from sanos_anim import (
+    animate_dock_magnification,
+    animate_launch_feedback,
+    fade_in_window,
+    fade_out_window,
+)
 
 
 def use_layer_shell() -> bool:
@@ -633,6 +639,13 @@ class SanOSShell:
         search_btn.connect("clicked", lambda *_: self.toggle_start_menu(focus_search=True))
         center.pack_start(search_btn, False, False, 0)
 
+        mc_btn = Gtk.Button()
+        mc_btn.set_tooltip_text("Workspaces / Mission Control (Super+Tab)")
+        mc_btn.get_style_context().add_class("flat")
+        mc_btn.add(make_icon("sanos-widgets", 18))
+        mc_btn.connect("clicked", lambda *_: launch_app("sanos-mission-control"))
+        center.pack_start(mc_btn, False, False, 0)
+
         sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
         sep.set_margin_top(10)
         sep.set_margin_bottom(10)
@@ -723,68 +736,17 @@ class SanOSShell:
         launch_app(app["exec"])
 
     def _magnify_dock(self, active_idx: int):
-        """Restrained commercial-grade dock icon hover emphasis."""
-        if not self.cfg.get("dock_magnification", True) or self.cfg.get("reduced_effects", False):
-            return False
-        for i, (btn, img, _name) in enumerate(getattr(self, "_dock_entries", [])):
-            if active_idx < 0:
-                size, lift = 24, 0
-            else:
-                dist = abs(i - active_idx)
-                if dist == 0:
-                    size, lift = 28, 3
-                elif dist == 1:
-                    size, lift = 26, 1
-                else:
-                    size, lift = 24, 0
-            img.set_pixel_size(size)
-            btn.set_margin_bottom(lift)
+        """Hardware-aware restrained dock hover magnification."""
+        animate_dock_magnification(getattr(self, "_dock_entries", []), active_idx, self.cfg)
         return False
 
     def _bounce_and_launch(self, btn: Gtk.Button, app: dict):
-        """Subtle restrained launch feedback before launching an app."""
-        if not self.cfg.get("macos_animations", True) or self.cfg.get("reduced_effects", False):
-            self._launch_tracked(app)
-            return
-        ctx = btn.get_style_context()
-        ctx.add_class("bouncing")
-        steps = [3, 1, 0]
-        state = {"i": 0}
-
-        def _tick():
-            i = state["i"]
-            if i < len(steps):
-                btn.set_margin_bottom(steps[i])
-                state["i"] += 1
-                return True
-            ctx.remove_class("bouncing")
-            self._launch_tracked(app)
-            return False
-
-        GLib.timeout_add(38, _tick)
+        """Restrained launch feedback via centralized Animation Engine."""
+        animate_launch_feedback(btn, self.cfg, lambda: self._launch_tracked(app))
 
     def _animate_popup_in(self, win: Gtk.Window):
-        """Smooth macOS-style ease-out fade reveal for popups."""
-        if not self.cfg.get("macos_animations", True) or self.cfg.get("reduced_effects", False):
-            win.show_all()
-            return
-        win.set_opacity(0.0)
-        win.show_all()
-        frame = {"n": 0}
-        total = 8
-
-        def _step():
-            frame["n"] += 1
-            t = frame["n"] / total
-            # Cubic ease-out curve matching macOS sheet/popover feel
-            eased = 1.0 - (1.0 - t) ** 3
-            try:
-                win.set_opacity(min(1.0, eased))
-            except Exception:
-                return False
-            return frame["n"] < total
-
-        GLib.timeout_add(16, _step)
+        """Hardware-aware smooth ease-out reveal via centralized Animation Engine."""
+        fade_in_window(win, self.cfg)
 
     def _update_clock(self) -> bool:
         now = datetime.datetime.now()
@@ -968,6 +930,9 @@ class SanOSShell:
                 ("Backup Centre", "sanos-backup"), ("Driver Centre", "sanos-drivers"),
                 ("Privacy Dashboard", "sanos-privacy"), ("Android & Waydroid", "sanos-android-centre"),
                 ("Linux Gaming Centre", "sanos-gaming-centre"), ("Clipboard History", "sanos-clipboard"),
+                ("APK Installer", "sanos-apk-installer"), ("Android Apps Manager", "sanos-apk-installer --manage"),
+                ("Workspaces (Mission Control)", "sanos-mission-control"),
+                ("Animation Settings", "sanos-settings personalization"),
                 ("Widgets & Telemetry", "sanos-widgets"),
                 ("Display Settings", "sanos-settings display"), ("Sound Settings", "sanos-settings sound"),
                 ("Network & Wi-Fi", "sanos-settings network"), ("Bluetooth Settings", "sanos-settings bluetooth"),
