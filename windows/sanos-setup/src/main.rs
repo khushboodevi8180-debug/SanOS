@@ -194,6 +194,149 @@ fn print_banner() {
     println!("============================================================");
 }
 
+pub fn require_stage_confirmation(typed: &str) -> bool {
+    typed.trim() == "STAGE"
+}
+
+pub fn require_cleanup_confirmation(typed: &str) -> bool {
+    typed.trim() == "CLEANUP"
+}
+
+/// Verify the first `expected_len` bytes of a written USB device match the source ISO SHA-256.
+pub fn verify_written_device(iso_path: &Path, device_path: &str) -> io::Result<bool> {
+    let expected = sha256::hash_file(iso_path, false)?;
+    let size = fs::metadata(iso_path)?.len();
+    let f = File::open(device_path)?;
+    let mut taken = f.take(size);
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let hasher_file = if size <= 64 * 1024 * 1024 {
+        let mut raw = Vec::new();
+        taken.read_to_end(&mut raw)?;
+        sha256::hash_bytes(&raw)
+    } else {
+        // For full ~1 GB ISOs, stream bounded bytes to temp file and verify SHA-256
+        let tmp = std::env::temp_dir().join("sanos-usb-readback.check");
+        let mut out = File::create(&tmp)?;
+        loop {
+            let n = taken.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+        }
+        out.flush()?;
+        let h = sha256::hash_file(&tmp, false)?;
+        let _ = fs::remove_file(&tmp);
+        h
+    };
+    println!("ISO SHA-256     : {}", expected);
+    println!("USB Readback    : {}", hasher_file);
+    Ok(hasher_file == expected)
+}
+
+/// Safely prepare a USB-free temporary installation environment on the internal disk.
+/// Never silently modifies Windows boot files or partitions, and never deletes temp files prematurely.
+pub fn prepare_usbfree_staging(
+    iso_path: &Path,
+    expected_sha256: &str,
+    staging_dir: &Path,
+    confirmation: &str,
+    preflight: &PreflightReport,
+    dry_run: bool,
+) -> io::Result<()> {
+    if !require_stage_confirmation(confirmation) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Refusing to stage USB-free environment: explicit confirmation 'STAGE' was not provided.",
+        ));
+    }
+    let meta = fs::metadata(iso_path)?;
+    if meta.len() < 1024 * 1024 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "ISO file is too small to be valid."));
+    }
+    if !expected_sha256.is_empty() && !verify_iso(iso_path, expected_sha256)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ISO failed SHA-256 verification. Aborting USB-free staging.",
+        ));
+    }
+
+    fs::create_dir_all(staging_dir)?;
+    let recovery_txt = format!(
+        "SanOS Setup 2.0 — USB-Free Staging Recovery Guide\n\
+         ==================================================\n\
+         Temporary staging directory: {}\n\
+         Secure Boot status         : {}\n\
+         BitLocker status           : {}\n\
+         Fast Startup status        : {}\n\
+         Partition style            : {}\n\n\
+         IMPORTANT SAFEGUARDS:\n\
+         1. If BitLocker is enabled, back up your 48-digit BitLocker Recovery Key BEFORE rebooting.\n\
+         2. USB-free booting is NOT supported on every firmware configuration. If your PC blocks it,\n\
+            use Method B (Create bootable SanOS USB) instead.\n\
+         3. Secure Boot may need to be temporarily disabled or configured to allow unsigned EFI images.\n\n\
+         IF INSTALLATION IS INTERRUPTED — RESTORE WINDOWS BOOT IMMEDIATELY:\n\
+         1. Hold Shift while clicking Restart -> Troubleshoot -> Command Prompt (or boot Windows).\n\
+         2. Run: bcdedit /enum firmware\n\
+         3. Remove only the temporary SanOS entry (keep Windows Boot Manager intact!):\n\
+            bcdedit /delete {{SANOS_TEMP_GUID}}\n\
+         4. Do NOT delete {} until final SanOS installation completes and boots cleanly.\n",
+        staging_dir.display(),
+        preflight.secure_boot,
+        preflight.bitlocker,
+        preflight.fast_startup,
+        preflight.partition_style,
+        staging_dir.display(),
+    );
+    fs::write(staging_dir.join("RECOVERY.txt"), recovery_txt)?;
+
+    let ps1 = format!(
+        "# SanOS Setup 2.0 — Guided Temporary Boot Entry Script\n\
+         # Review carefully and run as Administrator ONLY after backing up BitLocker recovery key.\n\
+         # Never overwrites Windows Boot Manager.\n\
+         Write-Host 'Checking current BCD boot entries...'\n\
+         bcdedit /enum\n\
+         Write-Host 'Staging directory: {}'\n\
+         Write-Host 'Copy EFI boot loader from ISO and create a temporary SanOS Installer entry using bcdedit /copy /d \"SanOS Installer\"'\n\
+         Write-Host 'See RECOVERY.txt for immediate rollback instructions.'\n",
+        staging_dir.display(),
+    );
+    fs::write(staging_dir.join("stage-boot-entry.ps1"), ps1)?;
+
+    let manifest = format!(
+        "{{\n  \"installer\": \"SanOS Setup 2.0.0\",\n  \"method\": \"usb-free-staging\",\n  \"iso\": \"{}\",\n  \"iso_size_bytes\": {},\n  \"verified_sha256\": \"{}\",\n  \"windows_boot_modified\": false,\n  \"dry_run\": {}\n}}\n",
+        iso_path.display().to_string().replace('\\', "\\\\"),
+        meta.len(),
+        expected_sha256.to_ascii_lowercase(),
+        dry_run,
+    );
+    fs::write(staging_dir.join("staging-manifest.json"), manifest)?;
+
+    if !dry_run {
+        let dest_iso = staging_dir.join(DEFAULT_ISO_NAME);
+        if iso_path != dest_iso.as_path() {
+            fs::copy(iso_path, &dest_iso)?;
+        }
+    }
+    println!("USB-free staging prepared at {} (Windows boot files untouched).", staging_dir.display());
+    println!("Review RECOVERY.txt and stage-boot-entry.ps1 before restarting.");
+    Ok(())
+}
+
+/// Remove temporary USB-free staging files only after explicit CLEANUP confirmation.
+pub fn cleanup_usbfree_staging(staging_dir: &Path, confirmation: &str) -> io::Result<()> {
+    if !require_cleanup_confirmation(confirmation) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Refusing to delete temporary installer files without explicit 'CLEANUP' confirmation.",
+        ));
+    }
+    if staging_dir.exists() {
+        fs::remove_dir_all(staging_dir)?;
+    }
+    Ok(())
+}
+
 fn interactive_menu() {
     print_banner();
     let pre = gather_preflight();
@@ -203,15 +346,17 @@ fn interactive_menu() {
     println!("  Fast Startup    : {}", pre.fast_startup);
     println!("  Partition Style : {}", pre.partition_style);
 
-    println!("\nChoose an action:");
-    println!("  1) Download & verify SanOS ISO");
+    println!("\nChoose an installation method:");
+    println!("  1) Download & verify SanOS ISO (SHA-256)");
     println!("  2) Verify an existing local ISO (offline mode)");
-    println!("  3) Guided preparation: Install alongside Windows (Dual-Boot)");
-    println!("  4) Create bootable SanOS USB drive");
-    println!("  5) Prepare replacement / another-drive install plan");
-    println!("  6) Show connected disks & USB drives");
+    println!("  3) Method A — Install Without USB (Safe Windows staging + recovery guide)");
+    println!("  4) Method B — Create & Verify Bootable SanOS USB drive");
+    println!("  5) Guided Dual-Boot plan (preserve Windows)");
+    println!("  6) Single-Boot / Another-drive migration plan");
+    println!("  7) Clean up temporary USB-free staging files");
+    println!("  8) Show connected disks & USB drives");
     println!("  0) Exit");
-    print!("\nSelect [0-6]: ");
+    print!("\nSelect [0-8]: ");
     let _ = io::stdout().flush();
 
     match read_line_trimmed().as_str() {
@@ -254,11 +399,22 @@ fn interactive_menu() {
             }
         }
         "3" => {
-            let plan = PathBuf::from("sanos-dualboot-plan.json");
-            let _ = save_migration_plan(&plan, InstallMode::AlongsideWindows, Path::new(DEFAULT_ISO_NAME), &pre);
-            println!("\nSaved safe dual-boot plan to {}", plan.display());
-            println!("Windows and personal files were NOT modified.");
-            println!("Recommended steps:\n  1. Disable Fast Startup (powercfg /h off)\n  2. Leave >= {} GB unallocated space in Disk Management\n  3. Create bootable SanOS USB (option 4) and boot it.", MIN_FREE_DUALBOOT_GB);
+            println!("\n[Method A — Install Without USB]");
+            println!("Notice: If BitLocker is active, save your 48-digit Recovery Key first.");
+            println!("Notice: USB-free boot is firmware-dependent. Windows Boot Manager is NOT overwritten.");
+            print!("Path to verified SanOS ISO: ");
+            let _ = io::stdout().flush();
+            let iso = PathBuf::from(read_line_trimmed());
+            print!("Expected SHA-256 (or leave blank to skip re-hash): ");
+            let _ = io::stdout().flush();
+            let exp = read_line_trimmed();
+            let stage_dir = if cfg!(windows) { PathBuf::from(r"C:\SanOS-Setup") } else { PathBuf::from("./SanOS-Setup-Staging") };
+            print!("Type STAGE to create safe staging files in {}: ", stage_dir.display());
+            let _ = io::stdout().flush();
+            let conf = read_line_trimmed();
+            if let Err(e) = prepare_usbfree_staging(&iso, &exp, &stage_dir, &conf, &pre, false) {
+                eprintln!("ABORTED: {}", e);
+            }
         }
         "4" => {
             println!("\nDetected removable USB drives:\n{}", list_usb_drives());
@@ -271,17 +427,41 @@ fn interactive_menu() {
             print!("Type ERASE to permanently wipe {}: ", dev);
             let _ = io::stdout().flush();
             let conf = read_line_trimmed();
-            if let Err(e) = write_iso_to_device(&iso, &dev, &conf, false) {
-                eprintln!("ABORTED: {}", e);
+            match write_iso_to_device(&iso, &dev, &conf, false) {
+                Ok(()) => {
+                    println!("Verifying written USB data...");
+                    match verify_written_device(&iso, &dev) {
+                        Ok(true) => println!("VERIFIED: Bootable USB matches ISO checksum!"),
+                        Ok(false) => eprintln!("WARNING: Readback mismatch! Do NOT boot this USB; retry write."),
+                        Err(e) => eprintln!("Note: Post-write readback unavailable ({}).", e),
+                    }
+                }
+                Err(e) => eprintln!("ABORTED: {}", e),
             }
         }
         "5" => {
+            let plan = PathBuf::from("sanos-dualboot-plan.json");
+            let _ = save_migration_plan(&plan, InstallMode::AlongsideWindows, Path::new(DEFAULT_ISO_NAME), &pre);
+            println!("\nSaved safe dual-boot plan to {}", plan.display());
+            println!("Windows and personal files were NOT modified.");
+            println!("Recommended steps:\n  1. Disable Fast Startup (powercfg /h off)\n  2. Leave >= {} GB unallocated space in Disk Management\n  3. Use Method A (USB-free) or Method B (USB) to launch the SanOS installer.", MIN_FREE_DUALBOOT_GB);
+        }
+        "6" => {
             let plan = PathBuf::from("sanos-replace-plan.json");
             let _ = save_migration_plan(&plan, InstallMode::ReplaceWindows, Path::new(DEFAULT_ISO_NAME), &pre);
             println!("Saved migration plan to {}. No disk changes performed from Windows.", plan.display());
-            println!("To install cleanly, create a bootable USB (option 4), boot SanOS, and run Install SanOS.");
         }
-        "6" => {
+        "7" => {
+            let stage_dir = if cfg!(windows) { PathBuf::from(r"C:\SanOS-Setup") } else { PathBuf::from("./SanOS-Setup-Staging") };
+            print!("Type CLEANUP to remove {} (only after SanOS installs cleanly): ", stage_dir.display());
+            let _ = io::stdout().flush();
+            let conf = read_line_trimmed();
+            match cleanup_usbfree_staging(&stage_dir, &conf) {
+                Ok(()) => println!("Temporary staging directory removed."),
+                Err(e) => eprintln!("ABORTED: {}", e),
+            }
+        }
+        "8" => {
             println!("\n{}\n{}", pre.disk_summary, list_usb_drives());
         }
         _ => println!("Exiting SanOS Setup. No changes made."),
@@ -295,7 +475,7 @@ fn main() {
         return;
     }
     match args[1].as_str() {
-        "--version" => println!("SanOS Setup 1.1.0"),
+        "--version" => println!("SanOS Setup 2.0.0"),
         "--preflight" => {
             let p = gather_preflight();
             println!("SecureBoot={} BitLocker={} FastStartup={} Style={}", p.secure_boot, p.bitlocker, p.fast_startup, p.partition_style);
@@ -305,6 +485,16 @@ fn main() {
                 Ok(true) => println!("VERIFY_OK"),
                 Ok(false) => { eprintln!("VERIFY_MISMATCH"); std::process::exit(1); }
                 Err(e) => { eprintln!("ERROR: {}", e); std::process::exit(1); }
+            }
+        }
+        "--stage-usbfree" if args.len() >= 4 => {
+            let dry = args.iter().any(|a| a == "--dry-run");
+            let conf = args.windows(2).find(|w| w[0] == "--confirm").map(|w| w[1].as_str()).unwrap_or("");
+            let exp = args.windows(2).find(|w| w[0] == "--sha256").map(|w| w[1].as_str()).unwrap_or("");
+            let pre = gather_preflight();
+            if let Err(e) = prepare_usbfree_staging(Path::new(&args[2]), exp, Path::new(&args[3]), conf, &pre, dry) {
+                eprintln!("ERROR: {}", e);
+                std::process::exit(2);
             }
         }
         "--write-usb" if args.len() >= 4 => {
@@ -325,7 +515,7 @@ fn main() {
         }
         _ => {
             print_banner();
-            println!("Usage: SanOS-Setup [--preflight | --verify <iso> <sha256> | --write-usb <iso> <dev> --confirm ERASE [--dry-run] | --dualboot-plan <out.json>]");
+            println!("Usage: SanOS-Setup [--preflight | --verify <iso> <sha256> | --stage-usbfree <iso> <dir> --confirm STAGE [--sha256 <hex>] [--dry-run] | --write-usb <iso> <dev> --confirm ERASE [--dry-run] | --dualboot-plan <out.json>]");
         }
     }
 }
@@ -356,4 +546,39 @@ mod tests {
         let err = write_iso_to_device(Path::new("/nonexistent.iso"), "/dev/null", "yes", true).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
+
+    #[test]
+    fn blocks_usbfree_stage_without_confirmation() {
+        let pre = gather_preflight();
+        let err = prepare_usbfree_staging(Path::new("/nonexistent.iso"), "", Path::new("/tmp/sanos-no-stage"), "yes", &pre, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn prepares_and_cleans_usbfree_staging_safely() {
+        let tmp = env::temp_dir().join("sanos-setup-stage-test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let iso = tmp.join("SanOS-test.iso");
+        fs::write(&iso, vec![0u8; 2 * 1024 * 1024]).unwrap();
+        let digest = sha256::hash_file(&iso, false).unwrap();
+        let stage_dir = tmp.join("stage");
+        let pre = gather_preflight();
+
+        prepare_usbfree_staging(&iso, &digest, &stage_dir, "STAGE", &pre, true).unwrap();
+        assert!(stage_dir.join("RECOVERY.txt").exists());
+        assert!(stage_dir.join("stage-boot-entry.ps1").exists());
+        assert!(stage_dir.join("staging-manifest.json").exists());
+        let rec = fs::read_to_string(stage_dir.join("RECOVERY.txt")).unwrap();
+        assert!(rec.contains("BitLocker"));
+        assert!(rec.contains("bcdedit"));
+
+        // Must refuse cleanup without CLEANUP token
+        assert!(cleanup_usbfree_staging(&stage_dir, "no").is_err());
+        assert!(stage_dir.exists());
+        cleanup_usbfree_staging(&stage_dir, "CLEANUP").unwrap();
+        assert!(!stage_dir.exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
+

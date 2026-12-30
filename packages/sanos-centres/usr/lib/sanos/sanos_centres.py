@@ -15,6 +15,8 @@ from gi.repository import Gtk, GLib
 
 sys.path.insert(0, "/usr/lib/sanos")
 from sanos_config import CONFIG_DIR, STATE_DIR, apply_gtk_theme, is_wayland, launch_app
+import sanos_update_backend as ub
+import sanos_health as hb_mod
 
 BACKUP_CFG = CONFIG_DIR / "backup.json"
 
@@ -56,26 +58,38 @@ def log_widget(text: str = "", height: int = 190) -> tuple[Gtk.ScrolledWindow, G
     return sc, tv
 
 
-def stream_cmd(cmd: list[str], tv: Gtk.TextView, status_lbl: Gtk.Label):
+def stream_cmd(cmd: list[str], tv: Gtk.TextView, status_lbl: Gtk.Label, on_done=None, proc_holder: dict | None = None):
     tv.get_buffer().set_text(f"$ {' '.join(cmd)}\n")
     status_lbl.set_text("Running...")
+    collected: list[str] = []
 
     def worker():
+        rc = 1
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if proc_holder is not None:
+                proc_holder["proc"] = p
             for ln in p.stdout:
+                collected.append(ln)
                 GLib.idle_add(lambda t=ln: tv.get_buffer().insert(tv.get_buffer().get_end_iter(), t))
             rc = p.wait()
             GLib.idle_add(status_lbl.set_text, "Completed successfully." if rc == 0 else f"Failed (exit code {rc}).")
         except Exception as exc:
+            collected.append(str(exc))
             GLib.idle_add(tv.get_buffer().insert, tv.get_buffer().get_end_iter(), f"ERROR: {exc}\n")
             GLib.idle_add(status_lbl.set_text, "Error running command.")
+        finally:
+            if proc_holder is not None:
+                proc_holder["proc"] = None
+            if on_done is not None:
+                GLib.idle_add(on_done, rc, "".join(collected[-80:]))
 
     threading.Thread(target=worker, daemon=True).start()
 
 
 CENTRES = [
     ("updates", "Update Centre", "software-update-available-symbolic"),
+    ("health", "Health Assistant", "utilities-system-monitor-symbolic"),
     ("recovery", "Recovery Centre", "system-reboot-symbolic"),
     ("backup", "Backup Centre", "drive-harddisk-symbolic"),
     ("drivers", "Driver Centre", "preferences-system-symbolic"),
@@ -88,15 +102,16 @@ CENTRES = [
 class CentresWindow(Gtk.Window):
     def __init__(self, initial: str = "updates"):
         super().__init__(title="SanOS System Centres")
-        self.set_default_size(1000, 650)
+        self.set_default_size(1040, 690)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_icon_name("sanos-settings")
+        self._active_proc: dict = {"proc": None}
 
         hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.add(hb)
 
         side = Gtk.ListBox()
-        side.set_size_request(210, -1)
+        side.set_size_request(215, -1)
         self.rows = {}
         for key, label, icon in CENTRES:
             r = Gtk.ListBoxRow()
@@ -133,27 +148,300 @@ class CentresWindow(Gtk.Window):
         getattr(self, f"_build_{key}")(self.content)
         self.content.show_all()
 
-    # 1. Update Centre
+    # 1. Update Centre (Stage 6 Intelligent Update Center)
     def _build_updates(self, box):
-        reboot_needed = Path("/var/run/reboot-required").exists()
-        c, b = card("APT Updates & Security Patches",
-                    "Reboot required to finish kernel/core updates." if reboot_needed else "System uses verified Debian 13 Trixie main repositories.")
-        sc, tv = log_widget("Click 'Check Updates' to query repositories.", 230)
-        st = Gtk.Label(label="Idle", xalign=0)
-        row = Gtk.Box(spacing=8)
-        b1 = Gtk.Button(label="Refresh & Check Updates")
-        b1.connect("clicked", lambda *_: stream_cmd(["pkexec", "sh", "-c", "apt-get update && apt list --upgradable"], tv, st))
-        b2 = Gtk.Button(label="Install All Updates")
-        b2.get_style_context().add_class("suggested-action")
-        b2.connect("clicked", lambda *_: stream_cmd(["pkexec", "apt-get", "upgrade", "-y"], tv, st))
-        b3 = Gtk.Button(label="Security Upgrades Only")
-        b3.connect("clicked", lambda *_: stream_cmd(["pkexec", "unattended-upgrade", "-v"], tv, st))
-        for btn in (b1, b2, b3):
-            row.pack_start(btn, False, False, 0)
-        b.pack_start(row, False, False, 0)
-        b.pack_start(sc, False, False, 0)
-        b.pack_start(st, False, False, 0)
-        box.pack_start(c, False, False, 0)
+        sys_info = ub.get_system_version()
+        state = ub.load_update_state()
+        prefs = ub.load_update_prefs()
+        sec_audit = ub.audit_apt_security()
+
+        # Dashboard summary card
+        dc, db = card(
+            f"{sys_info['os_name']} (Build {sys_info['sanos_build']} · Kernel {sys_info['kernel']})",
+            "Restart required to apply kernel/core updates." if sys_info["reboot_required"]
+            else "Non-root graphical interface; privileged transactions run securely via pkexec and signed repositories.",
+        )
+        metrics_lbl = Gtk.Label(xalign=0)
+        metrics_lbl.set_line_wrap(True)
+        metrics_lbl.set_markup(
+            f"<b>Status:</b> {GLib.markup_escape_text(state.get('status', 'Idle'))}   |   "
+            f"<b>Last Check:</b> {GLib.markup_escape_text(str(state.get('last_check') or 'Never'))}\n"
+            f"<b>Free Disk:</b> {ub.human_bytes(sys_info['disk_free_bytes'])} / {ub.human_bytes(sys_info['disk_total_bytes'])}   |   "
+            f"<b>GPG Keyrings:</b> {sec_audit['keyrings_count']} ({'OK' if sec_audit['signature_verification_ok'] else 'Check warnings'})"
+        )
+        db.pack_start(metrics_lbl, False, False, 0)
+
+        counts_lbl = Gtk.Label(label="System: —  |  Security: —  |  Applications: —  |  Download Size: —", xalign=0)
+        counts_lbl.set_opacity(0.82)
+        db.pack_start(counts_lbl, False, False, 0)
+
+        btn_row = Gtk.Box(spacing=6)
+        b_chk = Gtk.Button(label="Check for Updates")
+        b_dl = Gtk.Button(label="Download Updates")
+        b_pause = Gtk.Button(label="Pause Download")
+        b_pause.set_sensitive(False)
+        b_inst = Gtk.Button(label="Update All")
+        b_inst.get_style_context().add_class("suggested-action")
+        b_sec = Gtk.Button(label="Security Only")
+        for btn in (b_chk, b_dl, b_pause, b_inst, b_sec):
+            btn_row.pack_start(btn, False, False, 0)
+        db.pack_start(btn_row, False, False, 0)
+
+        reboot_row = Gtk.Box(spacing=8)
+        b_fix = Gtk.Button(label="Repair Package DB")
+        b_exp = Gtk.Button(label="Export Diagnostic Log")
+        reboot_row.pack_start(b_fix, False, False, 0)
+        reboot_row.pack_start(b_exp, False, False, 0)
+        if sys_info["reboot_required"]:
+            b_rn = Gtk.Button(label="Restart Now")
+            b_rn.get_style_context().add_class("destructive-action")
+            b_rn.connect("clicked", lambda *_: launch_app("systemctl reboot"))
+            b_rl = Gtk.Button(label="Restart Later")
+            b_rl.connect("clicked", lambda *_: st.set_text("Restart deferred. You can restart anytime from the Start Menu."))
+            reboot_row.pack_end(b_rl, False, False, 0)
+            reboot_row.pack_end(b_rn, False, False, 0)
+        db.pack_start(reboot_row, False, False, 0)
+        box.pack_start(dc, False, False, 0)
+
+        st = Gtk.Label(label="Ready. Click 'Check for Updates' to inspect repositories.", xalign=0)
+        st.set_line_wrap(True)
+
+        nb = Gtk.Notebook()
+        # Tab 1: Available Updates & Transaction Log
+        t_avail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        t_avail.set_border_width(10)
+        sc_items, tv_items = log_widget("Click 'Check for Updates' to list System, Security, and Application updates.", 135)
+        sc_log, tv_log = log_widget("Update transaction output appears here.", 120)
+        t_avail.pack_start(sc_items, True, True, 0)
+        t_avail.pack_start(sc_log, True, True, 0)
+        nb.append_page(t_avail, Gtk.Label(label="Available Updates"))
+
+        # Tab 2: History
+        t_hist = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        t_hist.set_border_width(10)
+        hist_rows = ub.load_update_history()
+        hist_txt = "\n".join(
+            f"{h.get('date', '')}  [{h.get('category', 'app'):11}]  {h.get('package', '')}: "
+            f"{h.get('old_version', '')} -> {h.get('new_version', '')}  ({h.get('result', 'ok')})"
+            for h in hist_rows
+        ) or "No update history entries found yet."
+        sc_hist, _ = log_widget(hist_txt, 250)
+        t_hist.pack_start(sc_hist, True, True, 0)
+        nb.append_page(t_hist, Gtk.Label(label="Update History"))
+
+        # Tab 3: Recovery & Security
+        t_rec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        t_rec.set_border_width(10)
+        recs = ub.list_recovery_points()
+        rec_lines = [
+            f"APT Signature Check: {'PASS' if sec_audit['signature_verification_ok'] else 'WARNING'} "
+            f"({sec_audit['keyrings_count']} keyrings, {sec_audit['sources_count']} source lines, "
+            f"{sec_audit['unsigned_count']} unsigned)"
+        ]
+        if sec_audit["warnings"]:
+            rec_lines.extend(f"  WARNING: {w}" for w in sec_audit["warnings"])
+        rec_lines.append("\nSaved Pre-Update Recovery Points:")
+        for rp in recs[:10]:
+            rec_lines.append(
+                f"  - {rp.get('created_at', '')} [{rp.get('snapshot_type', 'package-state-only')}] "
+                f"{rp.get('package_count', 0)} pkgs, free={rp.get('disk_free_gb', '?')} GB"
+            )
+            rec_lines.append(f"    Limitation: {rp.get('limitation', '')}")
+        if not recs:
+            rec_lines.append("  (None yet — one is recorded automatically before 'Update All'.)")
+        sc_rec, tv_rec = log_widget("\n".join(rec_lines), 220)
+        b_snap = Gtk.Button(label="Create Pre-Update Recovery Point Now")
+        def _make_rp(_btn):
+            rp = ub.create_recovery_point("manual")
+            tv_rec.get_buffer().insert(
+                tv_rec.get_buffer().get_end_iter(),
+                f"\n[SAVED] {rp['path']} ({rp['snapshot_type']}, {rp['package_count']} pkgs)\n{rp['limitation']}\n",
+            )
+        b_snap.connect("clicked", _make_rp)
+        t_rec.pack_start(sc_rec, True, True, 0)
+        t_rec.pack_start(b_snap, False, False, 0)
+        nb.append_page(t_rec, Gtk.Label(label="Recovery & Security"))
+
+        # Tab 4: Preferences
+        t_pref = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        t_pref.set_border_width(12)
+        sched_row = Gtk.Box(spacing=10)
+        sched_row.pack_start(Gtk.Label(label="Automatic update check:", xalign=0), False, False, 0)
+        sched_cb = Gtk.ComboBoxText()
+        for sid, slbl in [("daily", "Daily"), ("weekly", "Weekly"), ("manual", "Manual only")]:
+            sched_cb.append(sid, slbl)
+        sched_cb.set_active_id(prefs.get("schedule", "weekly"))
+        sched_row.pack_start(sched_cb, False, False, 0)
+        t_pref.pack_start(sched_row, False, False, 0)
+
+        sw_notify = Gtk.CheckButton(label="Notify when updates or security patches are available")
+        sw_notify.set_active(bool(prefs.get("notify", True)))
+        sw_autodl = Gtk.CheckButton(label="Automatically download selected updates (resumable)")
+        sw_autodl.set_active(bool(prefs.get("auto_download", False)))
+        sw_autosec = Gtk.CheckButton(label="Allow automatic installation of safe security updates (never auto-reboots)")
+        sw_autosec.set_active(bool(prefs.get("auto_security", False)))
+        for w in (sw_notify, sw_autodl, sw_autosec):
+            t_pref.pack_start(w, False, False, 0)
+
+        save_p = Gtk.Button(label="Save Update Preferences")
+        def _save_prefs(_b):
+            prefs["schedule"] = sched_cb.get_active_id() or "weekly"
+            prefs["notify"] = sw_notify.get_active()
+            prefs["auto_download"] = sw_autodl.get_active()
+            prefs["auto_security"] = sw_autosec.get_active()
+            ub.save_update_prefs(prefs)
+            st.set_text("Update preferences saved (automatic reboot is always disabled).")
+        save_p.connect("clicked", _save_prefs)
+        t_pref.pack_start(save_p, False, False, 0)
+        nb.append_page(t_pref, Gtk.Label(label="Preferences"))
+
+        box.pack_start(nb, True, True, 0)
+        box.pack_start(st, False, False, 0)
+
+        def refresh_summary():
+            def worker():
+                res = ub.check_pending_updates(query_flatpak=True)
+                cnt = res["counts"]
+                lines = []
+                for cat, title in [("security", "SECURITY UPDATES"), ("system", "SYSTEM UPDATES"), ("application", "APPLICATION UPDATES")]:
+                    subset = [x for x in res["items"] if x["category"] == cat]
+                    lines.append(f"--- {title} ({len(subset)}) ---")
+                    if subset:
+                        for x in subset:
+                            sz = f" [{ub.human_bytes(x['download_bytes'])}]" if x.get("download_bytes") else ""
+                            lines.append(f"  [{x['source']}] {x['name']}: {x['old_version']} -> {x['new_version']}{sz}")
+                    else:
+                        lines.append("  None pending.")
+                lines.append("\n--- Third-Party Update Source Notes ---")
+                lines.extend(f"  - {n}" for n in res["third_party_notes"])
+                txt = "\n".join(lines)
+                def upd():
+                    counts_lbl.set_text(
+                        f"System: {cnt['system']}  |  Security: {cnt['security']}  |  "
+                        f"Applications: {cnt['application']}  |  Download Size: {res['download_human']}"
+                    )
+                    tv_items.get_buffer().set_text(txt)
+                    if cnt["security"] > 0:
+                        ub.send_update_notification(
+                            "Security Updates Available",
+                            f"{cnt['security']} security update(s) ready to review.", kind="security", urgency="normal",
+                        )
+                    elif cnt["total"] > 0:
+                        ub.send_update_notification(
+                            "Updates Available",
+                            f"{cnt['total']} update(s) ({res['download_human']}).", kind="available",
+                        )
+                GLib.idle_add(upd)
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_tx_done(label: str, kind_ok: str):
+            def _cb(rc: int, tail: str):
+                b_pause.set_sensitive(False)
+                if rc == 0:
+                    ub.record_update_event({"package": label, "old_version": "-", "new_version": "updated", "category": "system", "result": "ok"})
+                    ub.send_update_notification(f"{label} Completed", "Check if a restart is requested.", kind=kind_ok)
+                    refresh_summary()
+                else:
+                    reason, fix = ub.explain_update_error(tail)
+                    st.set_text(f"Error: {reason} — {fix}")
+                    ub.record_update_event({"package": label, "old_version": "-", "new_version": "-", "category": "system", "result": f"failed ({rc})", "details": reason})
+                    ub.send_update_notification("Update Failed", reason, kind="failed", urgency="critical")
+            return _cb
+
+        b_chk.connect("clicked", lambda *_: stream_cmd(
+            ["pkexec", "apt-get", "update"], tv_log, st,
+            on_done=lambda rc, _t: refresh_summary(),
+        ))
+        def _do_dl(_b):
+            b_pause.set_sensitive(True)
+            stream_cmd(["pkexec", "apt-get", "upgrade", "-d", "-y"], tv_log, st,
+                       on_done=on_tx_done("Download Updates", "download_done"), proc_holder=self._active_proc)
+        b_dl.connect("clicked", _do_dl)
+        def _do_pause(_b):
+            p = self._active_proc.get("proc")
+            if p is not None and p.poll() is None:
+                p.terminate()
+                st.set_text("Download paused safely. Partial files remain cached and resume on next download.")
+        b_pause.connect("clicked", _do_pause)
+        def _do_install(_b):
+            rp = ub.create_recovery_point("pre-update")
+            tv_log.get_buffer().set_text(f"[RECOVERY] Saved {rp['snapshot_type']} record at {rp['path']}\n{rp['limitation']}\n\n")
+            stream_cmd(["pkexec", "sh", "-c", "apt-get upgrade -y && (command -v flatpak >/dev/null && flatpak update -y || true)"],
+                       tv_log, st, on_done=on_tx_done("Update All", "installed"), proc_holder=self._active_proc)
+        b_inst.connect("clicked", _do_install)
+        b_sec.connect("clicked", lambda *_: (
+            ub.create_recovery_point("pre-security"),
+            stream_cmd(["pkexec", "unattended-upgrade", "-v"], tv_log, st, on_done=on_tx_done("Security Upgrades", "installed")),
+        ))
+        b_fix.connect("clicked", lambda *_: stream_cmd(
+            ["pkexec", "sh", "-c", "dpkg --configure -a && apt-get install -f -y"], tv_log, st,
+            on_done=on_tx_done("Package Repair", "installed"),
+        ))
+        def _do_export(_b):
+            dest = Path.home() / "SanOS-Update-Diagnostics.json"
+            buf = tv_log.get_buffer()
+            txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+            ub.export_diagnostic_log(dest, extra_log=txt)
+            st.set_text(f"Exported sanitized diagnostic report to {dest}")
+        b_exp.connect("clicked", _do_export)
+        refresh_summary()
+
+    # 1b. SanOS Health Assistant (Stage 6)
+    def _build_health(self, box):
+        report = hb_mod.collect_health_report()
+        m = report["metrics"]
+        sc_card, sb_card = card(
+            f"System Health Status: {report['status']}",
+            f"Boot: {m.get('boot_summary', 'n/a')}   |   RAM: {m.get('mem_used_pct', '?')}% used ({m.get('mem_avail_mb', '?')} MB free)\n"
+            f"CPU Load (1m): {m.get('load_1m', '?')} / {m.get('cpu_cores', '?')} cores   |   "
+            f"Free Disk: {m.get('disk_free_human', '?')} ({m.get('disk_free_pct', '?')}%)   |   Battery: {m.get('battery', 'n/a')}",
+        )
+        btn_row = Gtk.Box(spacing=8)
+        b_ref = Gtk.Button(label="Re-scan Health")
+        b_ref.connect("clicked", lambda *_: self.show_centre("health"))
+        b_exp = Gtk.Button(label="Export Health Report")
+        st_lbl = Gtk.Label(label="", xalign=0)
+        def _exp_h(_b):
+            dest = Path.home() / "SanOS-Health-Report.json"
+            hb_mod.export_health_report(dest)
+            st_lbl.set_text(f"Saved health report to {dest}")
+        b_exp.connect("clicked", _exp_h)
+        btn_row.pack_start(b_ref, False, False, 0)
+        btn_row.pack_start(b_exp, False, False, 0)
+        sb_card.pack_start(btn_row, False, False, 0)
+        sb_card.pack_start(st_lbl, False, False, 0)
+        box.pack_start(sc_card, False, False, 0)
+
+        pc, pb_box = card("Detected Problems", "Verified issues observed directly on this system. No repairs run silently.")
+        if not report["problems"]:
+            pb_box.pack_start(Gtk.Label(label="No active problems detected across startup, RAM, CPU, storage, drivers, services, network, or packages.", xalign=0), False, False, 0)
+        else:
+            for prob in report["problems"]:
+                row = Gtk.Box(spacing=10)
+                txt = Gtk.Label(xalign=0)
+                txt.set_line_wrap(True)
+                txt.set_markup(
+                    f"<b>[{prob['severity'].upper()} · {GLib.markup_escape_text(prob['area'])}] "
+                    f"{GLib.markup_escape_text(prob['title'])}</b>\n{GLib.markup_escape_text(prob['explanation'])}"
+                )
+                row.pack_start(txt, True, True, 0)
+                if prob.get("action_cmd"):
+                    ab = Gtk.Button(label=prob.get("action_label", "Inspect"))
+                    ab.connect("clicked", lambda *_, cmd=prob["action_cmd"]: launch_app(cmd))
+                    row.pack_end(ab, False, False, 0)
+                pb_box.pack_start(row, False, False, 0)
+        box.pack_start(pc, False, False, 0)
+
+        rc_card, rb_box = card("Advisory Recommendations", "Optional improvements (separate from confirmed faults).")
+        if not report["recommendations"]:
+            rb_box.pack_start(Gtk.Label(label="No extra recommendations at this time.", xalign=0), False, False, 0)
+        else:
+            for rec in report["recommendations"]:
+                rl = Gtk.Label(xalign=0)
+                rl.set_line_wrap(True)
+                rl.set_markup(f"<b>{GLib.markup_escape_text(rec['area'])}:</b> {GLib.markup_escape_text(rec['title'])} — {GLib.markup_escape_text(rec['explanation'])}")
+                rb_box.pack_start(rl, False, False, 0)
+        box.pack_start(rc_card, False, False, 0)
 
     # 2. Recovery Centre
     def _build_recovery(self, box):

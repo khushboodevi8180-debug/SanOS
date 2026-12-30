@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import urllib.parse
 import zipfile
 from pathlib import Path
@@ -371,6 +372,11 @@ class SanOSFilesWindow(Gtk.Window):
         hid_btn.set_tooltip_text("Show hidden files (Ctrl+H)")
         hid_btn.connect("toggled", self._on_toggle_hidden)
         tb.pack_start(hid_btn, False, False, 0)
+
+        tools_btn = Gtk.Button(label="Tools")
+        tools_btn.set_tooltip_text("Storage Analyzer, Duplicates, Large Files, Batch Rename, Compare, Checksums, Archives, Secure Delete")
+        tools_btn.connect("clicked", self._show_tools_menu)
+        tb.pack_start(tools_btn, False, False, 0)
         root.pack_start(tb, False, False, 0)
 
         # Clickable Breadcrumb Navigation Bar
@@ -959,6 +965,179 @@ class SanOSFilesWindow(Gtk.Window):
             except Exception as exc:
                 self.notify_error(f"chmod failed: {exc}")
         dlg.destroy()
+
+    # ---------- Stage 6 Advanced File Utilities (Rust-accelerated) ----------
+    def _show_output_dialog(self, title: str, text: str):
+        dlg = Gtk.Dialog(title=title, transient_for=self, modal=True)
+        dlg.set_default_size(640, 420)
+        dlg.add_button("Close", Gtk.ResponseType.CLOSE)
+        sc = Gtk.ScrolledWindow()
+        tv = Gtk.TextView()
+        tv.set_editable(False)
+        tv.set_monospace(True)
+        tv.get_buffer().set_text(text)
+        sc.add(tv)
+        dlg.get_content_area().pack_start(sc, True, True, 8)
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
+
+    def _run_tool_async(self, title: str, fn):
+        def worker():
+            try:
+                out = fn()
+            except Exception as exc:
+                out = f"ERROR: {exc}"
+            GLib.idle_add(self._show_output_dialog, title, out)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_tools_menu(self, btn):
+        tab = self.current_tab()
+        if not tab:
+            return
+        cur = tab.current_path
+        sel = tab.get_selected_paths()
+        menu = Gtk.Menu()
+
+        def add_item(lbl, cb):
+            mi = Gtk.MenuItem(label=lbl)
+            mi.connect("activate", lambda *_: cb())
+            menu.append(mi)
+
+        import sys as _sys
+        if "/usr/lib/sanos" not in _sys.path:
+            _sys.path.insert(0, "/usr/lib/sanos")
+        import sanos_file_utils as fu
+
+        add_item("Storage Usage Analyzer (Rust)", lambda: self._run_tool_async(
+            f"Storage Usage — {cur}", lambda: fu.run_rs_tool(["du-tree", str(cur)])[1] or "(empty)"))
+        add_item("Large File Finder (Top 25)", lambda: self._run_tool_async(
+            f"Large Files — {cur}", lambda: fu.run_rs_tool(["large", str(cur), "--limit", "25"])[1] or "None found."))
+        add_item("Recent Files (Top 25)", lambda: self._run_tool_async(
+            f"Recent Files — {cur}", lambda: fu.run_rs_tool(["recent", str(cur), "--limit", "25"])[1] or "None found."))
+        add_item("Duplicate File Finder (SHA-256)", lambda: self._run_tool_async(
+            f"Duplicates — {cur}", lambda: fu.run_rs_tool(["dupes", str(cur)])[1] or "No duplicates found."))
+        menu.append(Gtk.SeparatorMenuItem())
+        add_item("File Checksums (SHA-256 / SHA-512 / MD5)", lambda: self._tool_checksums(sel, fu))
+        add_item("Compare Two Selected Files", lambda: self._tool_compare(sel, fu))
+        add_item("Batch Rename in Folder...", lambda: self._tool_batch_rename(tab, fu))
+        menu.append(Gtk.SeparatorMenuItem())
+        add_item("Create Archive (ZIP / TAR.GZ / 7z)...", lambda: self._tool_create_archive(tab, sel, fu))
+        add_item("Extract Selected Archive (ZIP / TAR / 7z)", lambda: self._tool_extract_archive(tab, sel, fu))
+        menu.append(Gtk.SeparatorMenuItem())
+        add_item("Secure Delete Selected File...", lambda: self._tool_secure_delete(tab, sel, fu))
+        menu.show_all()
+        menu.popup_at_widget(btn, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def _tool_checksums(self, sel: list[Path], fu):
+        if not sel or not sel[0].is_file():
+            self.notify_error("Select a single file first to calculate checksums.")
+            return
+        p = sel[0]
+        self._run_tool_async(f"Checksums — {p.name}", lambda: "\n".join(
+            f"{k.upper():8}: {v}" for k, v in fu.compute_checksums(p).items()
+        ))
+
+    def _tool_compare(self, sel: list[Path], fu):
+        if len(sel) != 2 or not all(p.is_file() for p in sel):
+            self.notify_error("Select exactly two files to compare.")
+            return
+        self._run_tool_async("Compare Files", lambda: fu.run_rs_tool(["compare", str(sel[0]), str(sel[1])])[1])
+
+    def _tool_batch_rename(self, tab: FileTab, fu):
+        dlg = Gtk.Dialog(title=f"Batch Rename — {tab.current_path.name}", transient_for=self, modal=True)
+        dlg.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Preview", Gtk.ResponseType.HELP, "Apply Rename", Gtk.ResponseType.OK)
+        area = dlg.get_content_area()
+        area.set_border_width(12)
+        area.set_spacing(8)
+        fe = Gtk.Entry(placeholder_text="Find text in filename")
+        re_e = Gtk.Entry(placeholder_text="Replace with")
+        area.add(fe)
+        area.add(re_e)
+        dlg.show_all()
+        resp = dlg.run()
+        find_s, rep_s = fe.get_text(), re_e.get_text()
+        dlg.destroy()
+        if resp in (Gtk.ResponseType.HELP, Gtk.ResponseType.OK) and find_s:
+            args = ["batch-rename", str(tab.current_path), find_s, rep_s]
+            if resp == Gtk.ResponseType.OK:
+                args.append("--apply")
+            _, out = fu.run_rs_tool(args)
+            tab.refresh()
+            self._show_output_dialog("Batch Rename Result", out or "No matches.")
+
+    def _tool_create_archive(self, tab: FileTab, sel: list[Path], fu):
+        if not sel:
+            self.notify_error("Select one or more files/folders to archive.")
+            return
+        dlg = Gtk.Dialog(title="Create Archive", transient_for=self, modal=True)
+        dlg.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Create", Gtk.ResponseType.OK)
+        area = dlg.get_content_area()
+        area.set_border_width(12)
+        area.set_spacing(8)
+        ne = Gtk.Entry(text=f"{sel[0].stem}")
+        cb = Gtk.ComboBoxText()
+        for fmt in ("zip", "tar.gz", "tar", "7z"):
+            cb.append(fmt, fmt.upper())
+        cb.set_active_id("zip")
+        area.add(Gtk.Label(label="Archive base name:", xalign=0))
+        area.add(ne)
+        area.add(cb)
+        dlg.show_all()
+        resp = dlg.run()
+        base, fmt = ne.get_text().strip() or "archive", cb.get_active_id() or "zip"
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK:
+            out_p = tab.current_path / f"{base}.{fmt}"
+            def job():
+                fu.create_archive(sel, out_p, fmt=fmt)
+                GLib.idle_add(tab.refresh)
+                return f"Created archive: {out_p}"
+            self._run_tool_async("Archive Created", job)
+
+    def _tool_extract_archive(self, tab: FileTab, sel: list[Path], fu):
+        if not sel or not sel[0].is_file():
+            self.notify_error("Select a ZIP, TAR, or 7z archive file first.")
+            return
+        arc = sel[0]
+        stem = arc.name[:-7] if arc.name.lower().endswith(".tar.gz") else arc.stem
+        dest = tab.current_path / stem
+        def job():
+            fu.extract_archive_safe(arc, dest)
+            GLib.idle_add(tab.refresh)
+            return f"Extracted {arc.name} safely to {dest}"
+        self._run_tool_async("Archive Extraction", job)
+
+    def _tool_secure_delete(self, tab: FileTab, sel: list[Path], fu):
+        if not sel or not sel[0].is_file():
+            self.notify_error("Select a single regular file to securely delete.")
+            return
+        p = sel[0]
+        dlg = Gtk.Dialog(title="Secure Delete (Irreversible)", transient_for=self, modal=True)
+        dlg.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Permanently Erase", Gtk.ResponseType.OK)
+        area = dlg.get_content_area()
+        area.set_border_width(12)
+        area.set_spacing(8)
+        lbl = Gtk.Label(
+            label=(
+                f"Overwrites '{p.name}' (3 passes) and deletes it permanently.\n"
+                "Note: On SSDs/copy-on-write filesystems, wear-leveling may retain prior blocks.\n\n"
+                "Type ERASE to confirm:"
+            ),
+            xalign=0,
+        )
+        lbl.set_line_wrap(True)
+        ent = Gtk.Entry()
+        area.add(lbl)
+        area.add(ent)
+        dlg.show_all()
+        resp = dlg.run()
+        typed = ent.get_text().strip()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK:
+            rc, out = fu.run_rs_tool(["secure-delete", str(p), "--confirm", typed])
+            tab.refresh()
+            self._show_output_dialog("Secure Delete", out or ("Completed." if rc == 0 else "Aborted."))
 
 
 def main():

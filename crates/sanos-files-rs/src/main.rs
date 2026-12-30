@@ -193,14 +193,199 @@ fn launch_apk_installer(p: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+fn collect_files(root: &Path, out: &mut Vec<(PathBuf, u64, u64)>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(root) else { return };
+    for entry in rd.flatten() {
+        if out.len() >= limit {
+            return;
+        }
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if meta.is_file() {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            out.push((p, meta.len(), mtime));
+        } else if meta.is_dir() {
+            collect_files(&p, out, limit);
+        }
+    }
+}
+
+fn find_large_files(root: &Path, limit: usize) -> Vec<(PathBuf, u64)> {
+    let mut all = Vec::new();
+    collect_files(root, &mut all, 50_000);
+    all.sort_by(|a, b| b.1.cmp(&a.1));
+    all.into_iter().take(limit).map(|(p, sz, _)| (p, sz)).collect()
+}
+
+fn find_recent_files(root: &Path, limit: usize) -> Vec<(PathBuf, u64, u64)> {
+    let mut all = Vec::new();
+    collect_files(root, &mut all, 50_000);
+    all.sort_by(|a, b| b.2.cmp(&a.2));
+    all.into_iter().take(limit).collect()
+}
+
+fn find_duplicates(root: &Path) -> Vec<Vec<PathBuf>> {
+    use std::collections::HashMap;
+    let mut all = Vec::new();
+    collect_files(root, &mut all, 50_000);
+    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    for (p, sz, _) in all {
+        if sz > 0 {
+            by_size.entry(sz).or_default().push(p);
+        }
+    }
+    let mut groups = Vec::new();
+    for (_sz, paths) in by_size {
+        if paths.len() < 2 {
+            continue;
+        }
+        let mut by_hash: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for p in paths {
+            if let Ok(h) = sha256::hash_file(&p, false) {
+                by_hash.entry(h).or_default().push(p);
+            }
+        }
+        for (_h, dup_paths) in by_hash {
+            if dup_paths.len() >= 2 {
+                groups.push(dup_paths);
+            }
+        }
+    }
+    groups
+}
+
+fn storage_breakdown(root: &Path) -> Vec<(String, u64)> {
+    let mut rows = Vec::new();
+    let Ok(rd) = fs::read_dir(root) else { return rows };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        let sz = if meta.is_dir() { dir_size(&p) } else { meta.len() };
+        rows.push((name, sz));
+    }
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows
+}
+
+fn compare_files(a: &Path, b: &Path) -> Result<(bool, String), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    let ma = fs::metadata(a)?;
+    let mb = fs::metadata(b)?;
+    let ha = sha256::hash_file(a, false)?;
+    let hb = sha256::hash_file(b, false)?;
+    if ma.len() == mb.len() && ha == hb {
+        return Ok((true, format!("IDENTICAL ({} bytes, SHA-256 {})", ma.len(), ha)));
+    }
+    let mut fa = fs::File::open(a)?;
+    let mut fb = fs::File::open(b)?;
+    let mut ba = [0u8; 4096];
+    let mut bb = [0u8; 4096];
+    let mut offset: u64 = 0;
+    let mut first_diff: Option<u64> = None;
+    loop {
+        let na = fa.read(&mut ba)?;
+        let nb = fb.read(&mut bb)?;
+        let m = na.min(nb);
+        for i in 0..m {
+            if ba[i] != bb[i] {
+                first_diff = Some(offset + i as u64);
+                break;
+            }
+        }
+        if first_diff.is_some() || na != nb || na == 0 {
+            if first_diff.is_none() && na != nb {
+                first_diff = Some(offset + m as u64);
+            }
+            break;
+        }
+        offset += m as u64;
+    }
+    let detail = format!(
+        "DIFFERENT\n  A: {} bytes  sha256={}\n  B: {} bytes  sha256={}\n  First difference at byte offset: {:?}",
+        ma.len(), ha, mb.len(), hb, first_diff
+    );
+    Ok((false, detail))
+}
+
+fn batch_rename(dir: &Path, find: &str, replace: &str, apply: bool) -> Result<Vec<(String, String, bool)>, Box<dyn std::error::Error>> {
+    if find.is_empty() {
+        return Err("Search pattern cannot be empty.".into());
+    }
+    let mut plan = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.contains(find) {
+            continue;
+        }
+        let next = name.replace(find, replace);
+        if next.is_empty() || next == name || next.contains('/') || next.contains("..") {
+            continue;
+        }
+        let dst = dir.join(&next);
+        let conflict = dst.exists();
+        if apply && !conflict {
+            fs::rename(entry.path(), &dst)?;
+        }
+        plan.push((name, next, conflict));
+    }
+    Ok(plan)
+}
+
+fn secure_delete_file(p: &Path, confirm: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Seek;
+    if confirm.trim() != "ERASE" {
+        return Err("ABORTED: Secure deletion requires explicit --confirm ERASE.".into());
+    }
+    let meta = fs::symlink_metadata(p)?;
+    if !meta.is_file() {
+        return Err("Secure deletion supports regular files only.".into());
+    }
+    let len = meta.len();
+    let mut f = fs::OpenOptions::new().write(true).open(p)?;
+    let chunk = 64 * 1024usize;
+    for pattern in [0x00u8, 0xFFu8, 0x00u8] {
+        f.seek(io::SeekFrom::Start(0))?;
+        let buf = vec![pattern; chunk];
+        let mut rem = len;
+        while rem > 0 {
+            let take = rem.min(chunk as u64) as usize;
+            f.write_all(&buf[..take])?;
+            rem -= take as u64;
+        }
+        f.sync_all()?;
+    }
+    drop(f);
+    fs::remove_file(p)?;
+    println!("Securely overwritten (3-pass) and removed: {}", p.display());
+    println!("Note: On SSDs or copy-on-write filesystems (e.g. btrfs/ext4 journal), wear-leveling may retain prior blocks.");
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        println!("sanos-files-rs 1.2.0 — High-performance Rust file manager engine");
+        println!("sanos-files-rs 1.3.0 — High-performance Rust file manager engine");
         println!("Usage:");
         println!("  sanos-files-rs list <dir> [--all]");
         println!("  sanos-files-rs search <dir> <query> [--limit N] [--all]");
         println!("  sanos-files-rs du <dir>");
+        println!("  sanos-files-rs du-tree <dir>");
+        println!("  sanos-files-rs large <dir> [--limit N]");
+        println!("  sanos-files-rs recent <dir> [--limit N]");
+        println!("  sanos-files-rs dupes <dir>");
+        println!("  sanos-files-rs compare <fileA> <fileB>");
+        println!("  sanos-files-rs batch-rename <dir> <find> <replace> [--apply]");
+        println!("  sanos-files-rs secure-delete <file> --confirm ERASE");
         println!("  sanos-files-rs sha256 <file>");
         println!("  sanos-files-rs info <path>");
         println!("  sanos-files-rs apk-info <file.apk>");
@@ -238,6 +423,62 @@ fn main() {
             let bytes = dir_size(Path::new(&args[2]));
             println!("{} ({} bytes)", human_size(bytes), bytes);
             Ok(())
+        }
+        "du-tree" if args.len() >= 3 => {
+            for (name, sz) in storage_breakdown(Path::new(&args[2])) {
+                println!("{:>10}  {}", human_size(sz), name);
+            }
+            Ok(())
+        }
+        "large" if args.len() >= 3 => {
+            let limit = args.windows(2).find(|w| w[0] == "--limit").and_then(|w| w[1].parse().ok()).unwrap_or(25);
+            for (p, sz) in find_large_files(Path::new(&args[2]), limit) {
+                println!("{:>10}  {}", human_size(sz), p.display());
+            }
+            Ok(())
+        }
+        "recent" if args.len() >= 3 => {
+            let limit = args.windows(2).find(|w| w[0] == "--limit").and_then(|w| w[1].parse().ok()).unwrap_or(25);
+            for (p, sz, ts) in find_recent_files(Path::new(&args[2]), limit) {
+                println!("{} {:>10}  {}", ts, human_size(sz), p.display());
+            }
+            Ok(())
+        }
+        "dupes" if args.len() >= 3 => {
+            let groups = find_duplicates(Path::new(&args[2]));
+            if groups.is_empty() {
+                println!("No exact duplicate files found.");
+            } else {
+                for (i, grp) in groups.iter().enumerate() {
+                    println!("Duplicate Group {}:", i + 1);
+                    for p in grp {
+                        println!("  {}", p.display());
+                    }
+                }
+            }
+            Ok(())
+        }
+        "compare" if args.len() >= 4 => {
+            let (_same, msg) = compare_files(Path::new(&args[2]), Path::new(&args[3]))?;
+            println!("{}", msg);
+            Ok(())
+        }
+        "batch-rename" if args.len() >= 5 => {
+            let apply = args.iter().any(|a| a == "--apply");
+            let plan = batch_rename(Path::new(&args[2]), &args[3], &args[4], apply)?;
+            if plan.is_empty() {
+                println!("No matching filenames.");
+            } else {
+                for (old, new, conflict) in plan {
+                    let tag = if conflict { "SKIP(exists)" } else if apply { "RENAMED" } else { "PREVIEW" };
+                    println!("[{}] {} -> {}", tag, old, new);
+                }
+            }
+            Ok(())
+        }
+        "secure-delete" if args.len() >= 3 => {
+            let confirm = args.windows(2).find(|w| w[0] == "--confirm").map(|w| w[1].as_str()).unwrap_or("");
+            secure_delete_file(Path::new(&args[2]), confirm)
         }
         "sha256" if args.len() >= 3 => {
             let h = sha256::hash_file(Path::new(&args[2]), false)?;
@@ -378,6 +619,48 @@ mod tests {
         assert_eq!(copy_recursive(&found[0], &dst).unwrap(), 1);
         assert_eq!(sha256::hash_file(&found[0], false).unwrap(), sha256::hash_file(&dst, false).unwrap());
         assert_eq!(dir_size(&tmp), 30);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stage6_utilities_dupes_compare_rename_and_secure_delete_guard() {
+        let tmp = env::temp_dir().join(format!("sanos_rs_s6_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let a = tmp.join("report_old_1.txt");
+        let b = tmp.join("report_old_2.txt");
+        let c = tmp.join("other.bin");
+        fs::write(&a, b"SAME_CONTENT_12345").unwrap();
+        fs::write(&b, b"SAME_CONTENT_12345").unwrap();
+        fs::write(&c, b"DIFFERENT_CONTENT_999999").unwrap();
+
+        let dupes = find_duplicates(&tmp);
+        assert_eq!(dupes.len(), 1);
+        assert_eq!(dupes[0].len(), 2);
+
+        let large = find_large_files(&tmp, 5);
+        assert_eq!(large[0].0, c);
+
+        let (same_ab, _) = compare_files(&a, &b).unwrap();
+        let (same_ac, msg_ac) = compare_files(&a, &c).unwrap();
+        assert!(same_ab);
+        assert!(!same_ac && msg_ac.contains("DIFFERENT"));
+
+        let preview = batch_rename(&tmp, "_old_", "_new_", false).unwrap();
+        assert_eq!(preview.len(), 2);
+        assert!(a.exists()); // Dry-run preview must not rename!
+
+        let applied = batch_rename(&tmp, "_old_", "_new_", true).unwrap();
+        assert_eq!(applied.len(), 2);
+        assert!(tmp.join("report_new_1.txt").exists());
+
+        // Secure delete guard refuses without ERASE
+        assert!(secure_delete_file(&c, "no").is_err());
+        assert!(c.exists());
+        secure_delete_file(&c, "ERASE").unwrap();
+        assert!(!c.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

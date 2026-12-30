@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Install SanOS from Linux
+Comment=Inspect bootloader, verify ISO, and prepare SanOS dual-boot or migration
+Exec=sanos-linux-migrate
+Icon=sanos-installer
+Terminal=false
+Type=Application
+Categories=System;Settings;
+StartupWMClass=sanos-linux-migrate

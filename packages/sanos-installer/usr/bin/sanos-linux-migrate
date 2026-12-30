@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""SanOS Existing Linux Migration & Guided Installer Launcher (Method C).
+
+Inspects boot firmware (UEFI/BIOS), block devices, /dev/disk/by-id links,
+available bootloader tools, and verifies a local SanOS ISO checksum before
+offering a safe GRUB loopback preview or launching sanos-installer.
+Never modifies /etc/grub.d, partitions, or bootloaders silently.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GdkPixbuf, GLib
+
+if "/usr/lib/sanos" not in sys.path:
+    sys.path.insert(0, "/usr/lib/sanos")
+
+try:
+    from sanos_config import apply_gtk_theme, load_config
+except Exception:
+    def apply_gtk_theme(_cfg=None):
+        pass
+    def load_config():
+        return {}
+
+try:
+    from sanos_anim import fade_in_window
+except Exception:
+    def fade_in_window(_win, _cfg=None):
+        pass
+
+
+def detect_linux_environment() -> dict:
+    """Gather real host firmware, distro, disk, and bootloader diagnostics."""
+    is_uefi = Path("/sys/firmware/efi").exists()
+    secure_boot = "Unknown"
+    efivars = Path("/sys/firmware/efi/efivars")
+    if is_uefi and efivars.exists():
+        sb_files = list(efivars.glob("SecureBoot-*"))
+        if sb_files:
+            try:
+                raw = sb_files[0].read_bytes()
+                if len(raw) >= 5:
+                    secure_boot = "Enabled" if raw[4] == 1 else "Disabled"
+            except Exception:
+                secure_boot = "Unreadable (normal without root)"
+
+    distro = "Linux"
+    os_rel = Path("/etc/os-release")
+    if os_rel.exists():
+        for line in os_rel.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                distro = line.split("=", 1)[1].strip().strip('"')
+                break
+
+    tools = {
+        "grub-install": shutil.which("grub-install") is not None,
+        "os-prober": shutil.which("os-prober") is not None,
+        "efibootmgr": shutil.which("efibootmgr") is not None,
+        "cryptsetup": shutil.which("cryptsetup") is not None,
+        "pkexec": shutil.which("pkexec") is not None,
+        "sanos-installer": shutil.which("sanos-installer") is not None,
+    }
+
+    disks = []
+    by_id_map = {}
+    by_id_dir = Path("/dev/disk/by-id")
+    if by_id_dir.exists():
+        for p in sorted(by_id_dir.iterdir()):
+            try:
+                if p.is_symlink() and not p.name.startswith(("wwn-", "nvme-eui.")):
+                    target = p.resolve().name
+                    by_id_map.setdefault(target, p.name)
+            except Exception:
+                continue
+
+    try:
+        r = subprocess.run(
+            ["lsblk", "-J", "-b", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE"],
+            capture_output=True, text=True, timeout=8,
+        )
+        if r.returncode == 0:
+            data = json.loads(r.stdout)
+            for dev in data.get("blockdevices", []):
+                if dev.get("type") != "disk":
+                    continue
+                name = dev.get("name", "")
+                size_gb = round(int(dev.get("size", 0) or 0) / (1024 ** 3), 1)
+                disks.append({
+                    "path": f"/dev/{name}",
+                    "by_id": by_id_map.get(name, f"/dev/{name}"),
+                    "model": (dev.get("model") or "Disk").strip(),
+                    "size_gb": size_gb,
+                    "children": [
+                        {
+                            "name": c.get("name", ""),
+                            "fstype": c.get("fstype") or "unknown",
+                            "mount": c.get("mountpoint") or "",
+                            "size_gb": round(int(c.get("size", 0) or 0) / (1024 ** 3), 1),
+                        }
+                        for c in (dev.get("children") or [])
+                    ],
+                })
+    except Exception:
+        pass
+
+    probed_os = []
+    if tools["os-prober"] and os.geteuid() == 0:
+        try:
+            r = subprocess.run(["os-prober"], capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines():
+                if line.strip():
+                    probed_os.append(line.strip())
+        except Exception:
+            pass
+
+    return {
+        "distro": distro,
+        "firmware": "UEFI" if is_uefi else "Legacy BIOS",
+        "is_uefi": is_uefi,
+        "secure_boot": secure_boot,
+        "tools": tools,
+        "disks": disks,
+        "probed_os": probed_os,
+        "is_live": Path("/run/live/medium/live/filesystem.squashfs").exists(),
+    }
+
+
+def compute_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_sha256sums(sums_path: Path, target_name: str) -> str | None:
+    for line in sums_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            fname = parts[-1].lstrip("*")
+            if Path(fname).name == target_name:
+                return parts[0].lower()
+    return None
+
+
+def build_grub_loopback_snippet(iso_path: Path) -> str:
+    """Return a read-only GRUB custom entry template for booting a SanOS ISO from disk."""
+    safe_path = str(iso_path.resolve())
+    return (
+        "# Add manually to /etc/grub.d/40_custom (then run: sudo update-grub)\n"
+        "# Adjust (hd0,gpt2) to the partition containing the ISO file.\n"
+        f'menuentry "SanOS Live Installer (ISO Loopback)" {{\n'
+        f'    set isofile="{safe_path}"\n'
+        "    search --no-floppy --file --set=root $isofile\n"
+        "    loopback loop $isofile\n"
+        "    linux (loop)/live/vmlinuz boot=live findiso=$isofile components quiet splash\n"
+        "    initrd (loop)/live/initrd.img\n"
+        "}\n"
+    )
+
+
+class LinuxMigrateWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS — Install from Existing Linux")
+        self.set_default_size(780, 620)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-installer")
+
+        self.cfg = load_config()
+        self.env = detect_linux_environment()
+        self.verified_iso: Path | None = None
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(outer)
+
+        header = Gtk.Box(spacing=14)
+        header.set_border_width(18)
+        logo_path = Path("/usr/share/sanos/branding/sanos-logo-installer-256.png")
+        if logo_path.exists():
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(logo_path), 56, 56, True)
+            header.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t = Gtk.Label(xalign=0)
+        t.set_markup("<span size='large' weight='bold'>Install SanOS from Existing Linux</span>")
+        sub = Gtk.Label(
+            label="Inspects firmware, disks, and bootloaders before making any changes.",
+            xalign=0,
+        )
+        sub.set_opacity(0.75)
+        title_box.pack_start(t, False, False, 0)
+        title_box.pack_start(sub, False, False, 0)
+        header.pack_start(title_box, True, True, 0)
+        outer.pack_start(header, False, False, 0)
+        outer.pack_start(Gtk.Separator(), False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.set_border_width(18)
+        sc.add(body)
+        outer.pack_start(sc, True, True, 0)
+
+        # System & Bootloader Summary
+        env_frame = Gtk.Frame(label="  Detected System & Bootloader  ")
+        env_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        env_box.set_border_width(12)
+        env_frame.add(env_box)
+
+        tool_summary = ", ".join(
+            f"{k}: {'OK' if v else 'missing'}" for k, v in self.env["tools"].items()
+        )
+        disk_lines = []
+        for d in self.env["disks"]:
+            parts = ", ".join(
+                f"{c['name']} ({c['fstype']}, {c['size_gb']} GB{' -> ' + c['mount'] if c['mount'] else ''})"
+                for c in d["children"]
+            )
+            disk_lines.append(
+                f"  - {d['path']} ({d['model']}, {d['size_gb']} GB)\n"
+                f"    Stable ID: {d['by_id']}\n"
+                f"    Partitions: {parts or 'none'}"
+            )
+        probed_text = (
+            "\n".join(f"  - {x}" for x in self.env["probed_os"])
+            if self.env["probed_os"]
+            else "  (Run as root with os-prober for full multi-OS scan)"
+        )
+        env_lbl = Gtk.Label(xalign=0)
+        env_lbl.set_selectable(True)
+        env_lbl.set_line_wrap(True)
+        env_lbl.set_markup(
+            f"<b>Current OS:</b> {GLib.markup_escape_text(self.env['distro'])}\n"
+            f"<b>Firmware:</b> {self.env['firmware']}   |   <b>Secure Boot:</b> {GLib.markup_escape_text(self.env['secure_boot'])}\n"
+            f"<b>Session Type:</b> {'Live Media' if self.env['is_live'] else 'Installed Linux Host'}\n"
+            f"<b>Bootloader Tools:</b> {GLib.markup_escape_text(tool_summary)}\n"
+            f"<b>Probed OS Entries:</b>\n{GLib.markup_escape_text(probed_text)}\n"
+            f"<b>Physical Disks:</b>\n{GLib.markup_escape_text(chr(10).join(disk_lines) or '  No disks detected')}"
+        )
+        env_box.pack_start(env_lbl, False, False, 0)
+        body.pack_start(env_frame, False, False, 0)
+
+        # ISO Verification
+        iso_frame = Gtk.Frame(label="  Verify Local SanOS ISO (SHA-256)  ")
+        iso_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        iso_box.set_border_width(12)
+        iso_frame.add(iso_box)
+
+        row1 = Gtk.Box(spacing=8)
+        self.iso_chooser = Gtk.FileChooserButton(
+            title="Select SanOS ISO", action=Gtk.FileChooserAction.OPEN
+        )
+        flt_iso = Gtk.FileFilter()
+        flt_iso.set_name("ISO images (*.iso)")
+        flt_iso.add_pattern("*.iso")
+        self.iso_chooser.add_filter(flt_iso)
+        row1.pack_start(Gtk.Label(label="SanOS ISO:", xalign=0), False, False, 0)
+        row1.pack_start(self.iso_chooser, True, True, 0)
+        iso_box.pack_start(row1, False, False, 0)
+
+        row2 = Gtk.Box(spacing=8)
+        self.sums_chooser = Gtk.FileChooserButton(
+            title="Select SHA256SUMS (optional)", action=Gtk.FileChooserAction.OPEN
+        )
+        verify_btn = Gtk.Button(label="Verify SHA-256")
+        verify_btn.connect("clicked", self._verify_iso)
+        loop_btn = Gtk.Button(label="Show GRUB Loopback Entry")
+        loop_btn.connect("clicked", self._show_loopback)
+        row2.pack_start(Gtk.Label(label="SHA256SUMS:", xalign=0), False, False, 0)
+        row2.pack_start(self.sums_chooser, True, True, 0)
+        row2.pack_start(verify_btn, False, False, 0)
+        row2.pack_start(loop_btn, False, False, 0)
+        iso_box.pack_start(row2, False, False, 0)
+
+        self.verify_status = Gtk.Label(
+            label="Select a SanOS ISO file to verify its integrity or generate a GRUB loopback boot entry.",
+            xalign=0,
+        )
+        self.verify_status.set_line_wrap(True)
+        iso_box.pack_start(self.verify_status, False, False, 0)
+        body.pack_start(iso_frame, False, False, 0)
+
+        # Honest Limitations
+        warn_frame = Gtk.Frame(label="  Important Limitations & Safety  ")
+        warn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        warn_box.set_border_width(12)
+        warn_frame.add(warn_box)
+        warn_lbl = Gtk.Label(xalign=0)
+        warn_lbl.set_line_wrap(True)
+        warn_lbl.set_markup(
+            "- This launcher <b>never</b> modifies partitions, /etc/grub.d, or EFI boot entries automatically.\n"
+            "- Installing alongside an encrypted (LUKS) or LVM root requires Manual Partitioning.\n"
+            "- Secure Boot may need to be disabled or a MOK key enrolled depending on firmware.\n"
+            "- On an installed host, boot the verified SanOS ISO (via USB or GRUB loopback) before wiping disks.\n"
+            "- Always back up important files before resizing partitions or installing a second OS."
+        )
+        warn_box.pack_start(warn_lbl, False, False, 0)
+        self.ack_chk = Gtk.CheckButton(
+            label="I understand these bootloader limitations and have backed up important data."
+        )
+        self.ack_chk.connect("toggled", self._sync_buttons)
+        warn_box.pack_start(self.ack_chk, False, False, 4)
+        body.pack_start(warn_frame, False, False, 0)
+
+        outer.pack_start(Gtk.Separator(), False, False, 0)
+        nav = Gtk.Box(spacing=10)
+        nav.set_border_width(12)
+        close_btn = Gtk.Button(label="Close")
+        close_btn.connect("clicked", Gtk.main_quit)
+        dry_btn = Gtk.Button(label="Preview Installer (Dry Run)")
+        dry_btn.connect("clicked", lambda *_: self._launch_installer(dry_run=True))
+        self.launch_btn = Gtk.Button(label="Open SanOS Installer")
+        self.launch_btn.get_style_context().add_class("suggested-action")
+        self.launch_btn.set_sensitive(False)
+        self.launch_btn.connect("clicked", lambda *_: self._launch_installer(dry_run=False))
+        nav.pack_start(close_btn, False, False, 0)
+        nav.pack_end(self.launch_btn, False, False, 0)
+        nav.pack_end(dry_btn, False, False, 0)
+        outer.pack_start(nav, False, False, 0)
+
+        fade_in_window(self, self.cfg)
+
+    def _sync_buttons(self, *_):
+        self.launch_btn.set_sensitive(self.ack_chk.get_active() and self.env["tools"]["sanos-installer"])
+
+    def _verify_iso(self, btn):
+        iso_str = self.iso_chooser.get_filename()
+        if not iso_str:
+            self.verify_status.set_text("Please choose a SanOS ISO file first.")
+            return
+        iso_path = Path(iso_str)
+        sums_str = self.sums_chooser.get_filename()
+        btn.set_sensitive(False)
+        self.verify_status.set_text(f"Computing SHA-256 for {iso_path.name}...")
+
+        def worker():
+            try:
+                actual = compute_sha256(iso_path)
+                expected = None
+                if sums_str:
+                    expected = parse_sha256sums(Path(sums_str), iso_path.name)
+                if expected is None:
+                    msg = f"SHA-256: {actual}\nNo matching entry found in SHA256SUMS (or none provided). Compare manually before booting."
+                    self.verified_iso = iso_path
+                elif actual == expected:
+                    msg = f"VERIFIED OK: {iso_path.name}\nSHA-256 matches: {actual}"
+                    self.verified_iso = iso_path
+                else:
+                    msg = f"CHECKSUM MISMATCH! Do NOT install from this file.\nExpected: {expected}\nActual:   {actual}"
+                    self.verified_iso = None
+            except Exception as exc:
+                msg = f"Verification error: {exc}"
+            GLib.idle_add(self.verify_status.set_text, msg)
+            GLib.idle_add(btn.set_sensitive, True)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_loopback(self, *_):
+        iso_str = self.iso_chooser.get_filename() or (str(self.verified_iso) if self.verified_iso else "")
+        if not iso_str:
+            self.verify_status.set_text("Select a SanOS ISO file first to generate a GRUB loopback entry.")
+            return
+        snippet = build_grub_loopback_snippet(Path(iso_str))
+        dlg = Gtk.Dialog(title="GRUB Loopback Entry (Read-Only Preview)", transient_for=self, modal=True)
+        dlg.set_default_size(640, 300)
+        dlg.add_button("Close", Gtk.ResponseType.CLOSE)
+        tv = Gtk.TextView()
+        tv.set_editable(False)
+        tv.set_monospace(True)
+        tv.get_buffer().set_text(snippet)
+        sc = Gtk.ScrolledWindow()
+        sc.add(tv)
+        dlg.get_content_area().pack_start(sc, True, True, 8)
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
+
+    def _launch_installer(self, dry_run: bool):
+        cmd = ["sanos-installer"]
+        if dry_run:
+            cmd.append("--dry-run")
+        try:
+            subprocess.Popen(cmd)
+        except Exception as exc:
+            d = Gtk.MessageDialog(
+                transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.OK, text=f"Could not launch sanos-installer: {exc}",
+            )
+            d.run()
+            d.destroy()
+
+
+def main():
+    if "--check-json" in sys.argv:
+        print(json.dumps(detect_linux_environment(), indent=2))
+        return 0
+    apply_gtk_theme()
+    win = LinuxMigrateWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

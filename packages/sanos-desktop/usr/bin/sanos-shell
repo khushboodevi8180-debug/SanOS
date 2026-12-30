@@ -60,6 +60,7 @@ from sanos_anim import (
     fade_in_window,
     fade_out_window,
 )
+import sanos_focus
 
 
 def use_layer_shell() -> bool:
@@ -1374,7 +1375,7 @@ class SanOSShell:
         self._animate_popup_in(win)
         self.quick_win = win
 
-    # ---------- NOTIFICATION CENTER + CALENDAR ----------
+    # ---------- NOTIFICATION & FOCUS CENTER + CALENDAR ----------
     def toggle_notif_center(self):
         if self.notif_win:
             self.notif_win.destroy()
@@ -1382,24 +1383,87 @@ class SanOSShell:
             return
         self.close_popups()
         self.unread_notifs = False
+        fstate = sanos_focus.load_focus_state()
 
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        setup_popup_window(win, anchor_right=True, width=360, height=560)
+        setup_popup_window(win, anchor_right=True, width=380, height=620)
         win.connect("key-press-event", lambda w, e: self.close_popups() if e.keyval == Gdk.KEY_Escape else False)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.get_style_context().add_class("sanos-start-panel")
-        box.set_border_width(16)
+        box.set_border_width(14)
         win.add(box)
 
-        hdr = Gtk.Box()
+        hdr = Gtk.Box(spacing=6)
         nl = Gtk.Label(xalign=0)
-        nl.set_markup("<b>Notifications</b>")
+        nl.set_markup("<b>Notifications &amp; Focus</b>")
         hdr.pack_start(nl, True, True, 0)
+        set_btn = Gtk.Button(label="Settings")
+        set_btn.get_style_context().add_class("flat")
+        set_btn.connect("clicked", lambda *_: (self.close_popups(), launch_app("sanos-settings")))
         clr = Gtk.Button(label="Clear all")
         clr.connect("clicked", lambda *_: (self.notif_server.clear(), self.toggle_notif_center(), self.toggle_notif_center()))
         hdr.pack_end(clr, False, False, 0)
+        hdr.pack_end(set_btn, False, False, 0)
         box.pack_start(hdr, False, False, 0)
+
+        # Focus & Do Not Disturb controls
+        fc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        fc.get_style_context().add_class("sanos-card")
+        dnd_row = Gtk.Box(spacing=8)
+        dnd_lbl = Gtk.Label(
+            label=("Do Not Disturb: ACTIVE" if sanos_focus.is_dnd_active(fstate) else "Do Not Disturb"),
+            xalign=0,
+        )
+        dnd_sw = Gtk.Switch()
+        dnd_sw.set_active(bool(fstate.get("dnd", False)))
+        def _on_dnd(sw, _):
+            st = sanos_focus.load_focus_state()
+            st["dnd"] = sw.get_active()
+            sanos_focus.save_focus_state(st)
+            self.toggle_notif_center()
+            self.toggle_notif_center()
+        dnd_sw.connect("notify::active", _on_dnd)
+        dnd_row.pack_start(dnd_lbl, True, True, 0)
+        dnd_row.pack_end(dnd_sw, False, False, 0)
+        fc.pack_start(dnd_row, False, False, 0)
+
+        rem = sanos_focus.focus_remaining_minutes(fstate)
+        ft_row = Gtk.Box(spacing=4)
+        ft_lbl = Gtk.Label(label=(f"Focus ({rem}m left):" if rem > 0 else "Focus timer:"), xalign=0)
+        ft_row.pack_start(ft_lbl, True, True, 0)
+        for mins in (25, 45, 60):
+            fb = Gtk.Button(label=f"{mins}m")
+            fb.get_style_context().add_class("flat")
+            fb.connect("clicked", lambda *_, m=mins: (sanos_focus.start_focus_timer(m), self.toggle_notif_center(), self.toggle_notif_center()))
+            ft_row.pack_start(fb, False, False, 0)
+        if rem > 0:
+            sb = Gtk.Button(label="Stop")
+            sb.connect("clicked", lambda *_: (sanos_focus.stop_focus_timer(), self.toggle_notif_center(), self.toggle_notif_center()))
+            ft_row.pack_start(sb, False, False, 0)
+        fc.pack_start(ft_row, False, False, 0)
+
+        qh_row = Gtk.Box(spacing=8)
+        qh_sw = Gtk.CheckButton(label=f"Quiet Hours ({fstate.get('quiet_start', '22:00')} - {fstate.get('quiet_end', '07:00')})")
+        qh_sw.set_active(bool(fstate.get("quiet_enabled", False)))
+        def _on_qh(cb):
+            st = sanos_focus.load_focus_state()
+            st["quiet_enabled"] = cb.get_active()
+            sanos_focus.save_focus_state(st)
+        qh_sw.connect("toggled", _on_qh)
+        grp_sw = Gtk.CheckButton(label="Group")
+        grp_sw.set_active(bool(fstate.get("group_by_app", True)))
+        def _on_grp(cb):
+            st = sanos_focus.load_focus_state()
+            st["group_by_app"] = cb.get_active()
+            sanos_focus.save_focus_state(st)
+            self.toggle_notif_center()
+            self.toggle_notif_center()
+        grp_sw.connect("toggled", _on_grp)
+        qh_row.pack_start(qh_sw, True, True, 0)
+        qh_row.pack_end(grp_sw, False, False, 0)
+        fc.pack_start(qh_row, False, False, 0)
+        box.pack_start(fc, False, False, 0)
 
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -1407,10 +1471,40 @@ class SanOSShell:
         if not self.notif_server.items:
             em = Gtk.Label(label="No new notifications")
             em.set_opacity(0.6)
-            em.set_margin_top(24)
+            em.set_margin_top(18)
             nlist.pack_start(em, False, False, 0)
+        elif fstate.get("group_by_app", True):
+            for app_name, grp_items in sanos_focus.group_notifications_by_app(self.notif_server.items[:30]):
+                gh = Gtk.Box(spacing=6)
+                gl = Gtk.Label(xalign=0)
+                gl.set_markup(f"<small><b>{GLib.markup_escape_text(app_name)}</b> ({len(grp_items)})</small>")
+                gh.pack_start(gl, True, True, 0)
+                muted = sanos_focus.is_app_muted(app_name, fstate)
+                mb = Gtk.Button(label="Unmute" if muted else "Mute")
+                mb.get_style_context().add_class("flat")
+                mb.connect("clicked", lambda *_, a=app_name, m=muted: (sanos_focus.set_app_muted(a, not m), self.toggle_notif_center(), self.toggle_notif_center()))
+                gh.pack_end(mb, False, False, 0)
+                nlist.pack_start(gh, False, False, 0)
+                for item in grp_items[:5]:
+                    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                    card.get_style_context().add_class("sanos-card")
+                    top = Gtk.Box()
+                    sl = Gtk.Label(xalign=0)
+                    sl.set_markup(f"<b>{GLib.markup_escape_text(item.get('summary', item.get('title', '')))}</b>")
+                    sl.set_line_wrap(True)
+                    top.pack_start(sl, True, True, 0)
+                    tl = Gtk.Label(label=item.get("time", ""), xalign=1)
+                    tl.set_opacity(0.55)
+                    top.pack_end(tl, False, False, 0)
+                    card.pack_start(top, False, False, 0)
+                    if item.get("body"):
+                        bl = Gtk.Label(label=item["body"], xalign=0)
+                        bl.set_line_wrap(True)
+                        bl.set_opacity(0.85)
+                        card.pack_start(bl, False, False, 0)
+                    nlist.pack_start(card, False, False, 0)
         else:
-            for item in self.notif_server.items[:15]:
+            for item in self.notif_server.items[:20]:
                 card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 card.get_style_context().add_class("sanos-card")
                 top = Gtk.Box()
@@ -1420,7 +1514,7 @@ class SanOSShell:
                 top.pack_end(tl, False, False, 0)
                 card.pack_start(top, False, False, 0)
                 sl = Gtk.Label(xalign=0)
-                sl.set_markup(f"<b>{GLib.markup_escape_text(item.get('summary', ''))}</b>")
+                sl.set_markup(f"<b>{GLib.markup_escape_text(item.get('summary', item.get('title', '')))}</b>")
                 sl.set_line_wrap(True)
                 card.pack_start(sl, False, False, 0)
                 if item.get("body"):
@@ -1441,6 +1535,9 @@ class SanOSShell:
 
     def _on_notification(self, entry):
         if entry is None:
+            return False
+        fstate = sanos_focus.load_focus_state()
+        if sanos_focus.is_dnd_active(fstate) or sanos_focus.is_app_muted(entry.get("app", ""), fstate):
             return False
         self.unread_notifs = True
         self._show_toast(entry["app"], entry["summary"], entry["body"])

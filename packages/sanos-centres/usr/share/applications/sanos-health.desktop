@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=SanOS Health Assistant
+Comment=Diagnose startup, memory, storage, drivers, services, network, packages, and battery health
+Exec=sanos-health
+Icon=utilities-system-monitor
+Terminal=false
+Type=Application
+Categories=System;Monitor;
+StartupWMClass=sanos-centres

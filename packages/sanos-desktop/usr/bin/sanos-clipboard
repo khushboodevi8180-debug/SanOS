@@ -1,37 +1,106 @@
 #!/usr/bin/env python3
-"""SanOS Clipboard History Manager (local-only, privacy pause, pin, restore, clear)."""
+"""SanOS Advanced Clipboard History Manager (Stage 6).
 
+Local-only storage (0600 perms), text & PNG image history, live search, pin,
+individual delete, clear unpinned/all, configurable history limit, and
+privacy-sensitive application exclusions. Zero network calls.
+"""
+
+from __future__ import annotations
+
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GdkPixbuf, GLib
 
 sys.path.insert(0, "/usr/lib/sanos")
 from sanos_config import STATE_DIR, apply_gtk_theme
 
 CLIP_FILE = STATE_DIR / "clipboard.json"
+CLIP_IMG_DIR = STATE_DIR / "clipboard-images"
+DEFAULT_EXCLUDED_APPS = [
+    "keepassxc", "bitwarden", "1password", "gnome-keyring",
+    "pinentry", "polkit", "seahorse", "gpg",
+]
 
 
-def load_clip_data() -> dict:
-    if CLIP_FILE.exists():
+def load_clip_data(path: Path | None = None) -> dict:
+    p = path or CLIP_FILE
+    if p.exists():
         try:
-            d = json.loads(CLIP_FILE.read_text(encoding="utf-8"))
+            d = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(d, dict):
-                return {"paused": bool(d.get("paused", False)), "items": list(d.get("items", []))}
+                return {
+                    "paused": bool(d.get("paused", False)),
+                    "max_items": max(10, min(200, int(d.get("max_items", 50)))),
+                    "excluded_apps": list(d.get("excluded_apps", DEFAULT_EXCLUDED_APPS)),
+                    "items": list(d.get("items", [])),
+                }
         except Exception:
             pass
-    return {"paused": False, "items": []}
+    return {
+        "paused": False,
+        "max_items": 50,
+        "excluded_apps": list(DEFAULT_EXCLUDED_APPS),
+        "items": [],
+    }
 
 
-def save_clip_data(data: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    CLIP_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+def save_clip_data(data: dict, path: Path | None = None) -> None:
+    p = path or CLIP_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    tmp.replace(p)
+
+
+def get_active_window_class() -> str:
+    """Best-effort active window class on X11 for privacy exclusions."""
+    if not os.environ.get("WAYLAND_DISPLAY") and shutil.which("xdotool"):
+        try:
+            wid = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True, timeout=1).stdout.strip()
+            if wid:
+                cls = subprocess.run(["xdotool", "getwindowclassname", wid], capture_output=True, text=True, timeout=1).stdout.strip()
+                return cls.lower()
+        except Exception:
+            pass
+    return ""
+
+
+def is_excluded_app(app_class: str, excluded: list[str]) -> bool:
+    low = (app_class or "").strip().lower()
+    if not low:
+        return False
+    return any(ex.strip().lower() in low for ex in excluded if ex.strip())
+
+
+def filter_items(items: list[dict], query: str) -> list[dict]:
+    q = (query or "").strip().lower()
+    if not q:
+        return items
+    return [
+        it for it in items
+        if q in str(it.get("text", "")).lower() or q in str(it.get("label", "")).lower()
+    ]
+
+
+def prune_items(items: list[dict], max_items: int) -> list[dict]:
+    pinned = [it for it in items if it.get("pinned")]
+    unpinned = [it for it in items if not it.get("pinned")]
+    keep_unpinned = max(0, max_items - len(pinned))
+    return (pinned + unpinned[:keep_unpinned])[:max(max_items, len(pinned))]
 
 
 def read_system_clipboard() -> str:
@@ -46,6 +115,26 @@ def read_system_clipboard() -> str:
     return ""
 
 
+def read_system_clipboard_image() -> bytes:
+    """Capture PNG image bytes if clipboard holds an image."""
+    try:
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+            tl = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, timeout=1)
+            if "image/png" in tl.stdout:
+                r = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True, timeout=2)
+                if r.returncode == 0 and r.stdout.startswith(b"\x89PNG"):
+                    return r.stdout
+        elif shutil.which("xclip"):
+            tl = subprocess.run(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"], capture_output=True, text=True, timeout=1)
+            if "image/png" in tl.stdout:
+                r = subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png", "-o"], capture_output=True, timeout=2)
+                if r.returncode == 0 and r.stdout.startswith(b"\x89PNG"):
+                    return r.stdout
+    except Exception:
+        pass
+    return b""
+
+
 def write_system_clipboard(text: str) -> None:
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
         subprocess.run(["wl-copy"], input=text, text=True, stderr=subprocess.DEVNULL)
@@ -53,21 +142,32 @@ def write_system_clipboard(text: str) -> None:
         subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True, stderr=subprocess.DEVNULL)
 
 
+def write_system_clipboard_image(img_path: Path) -> None:
+    if not img_path.exists():
+        return
+    data = img_path.read_bytes()
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        subprocess.run(["wl-copy", "--type", "image/png"], input=data, stderr=subprocess.DEVNULL)
+    elif shutil.which("xclip"):
+        subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png"], input=data, stderr=subprocess.DEVNULL)
+
+
 class ClipboardWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title="Clipboard History")
-        self.set_default_size(400, 480)
+        self.set_default_size(460, 560)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_icon_name("edit-paste")
         self.data = load_clip_data()
+        self.query = ""
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         root.set_border_width(14)
         self.add(root)
 
         hdr = Gtk.Box(spacing=8)
         tl = Gtk.Label(xalign=0)
-        tl.set_markup("<b>Clipboard History</b>")
+        tl.set_markup("<b>Clipboard History (Local Only)</b>")
         hdr.pack_start(tl, True, True, 0)
         pause_sw = Gtk.Switch()
         pause_sw.set_tooltip_text("Pause recording (Privacy mode)")
@@ -77,14 +177,47 @@ class ClipboardWindow(Gtk.Window):
         hdr.pack_end(Gtk.Label(label="Pause"), False, False, 0)
         root.pack_start(hdr, False, False, 0)
 
+        self.search_e = Gtk.SearchEntry()
+        self.search_e.set_placeholder_text("Search text or image entries...")
+        self.search_e.connect("search-changed", self._on_search)
+        root.pack_start(self.search_e, False, False, 0)
+
         sc = Gtk.ScrolledWindow()
         self.listbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         sc.add(self.listbox)
         root.pack_start(sc, True, True, 0)
 
-        clr = Gtk.Button(label="Clear Unpinned History")
-        clr.connect("clicked", self._on_clear)
-        root.pack_end(clr, False, False, 0)
+        # Settings expander (history limit + privacy exclusions)
+        exp = Gtk.Expander(label="Privacy & History Settings")
+        sbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sbox.set_border_width(6)
+        lim_row = Gtk.Box(spacing=8)
+        lim_row.pack_start(Gtk.Label(label="Max entries:", xalign=0), False, False, 0)
+        self.lim_sp = Gtk.SpinButton.new_with_range(10, 200, 5)
+        self.lim_sp.set_value(self.data["max_items"])
+        self.lim_sp.connect("value-changed", self._on_limit_changed)
+        lim_row.pack_start(self.lim_sp, False, False, 0)
+        sbox.pack_start(lim_row, False, False, 0)
+        sbox.pack_start(Gtk.Label(label="Excluded apps (comma-separated):", xalign=0), False, False, 0)
+        self.excl_e = Gtk.Entry(text=", ".join(self.data["excluded_apps"]))
+        self.excl_e.connect("activate", self._on_excl_save)
+        excl_save = Gtk.Button(label="Save Exclusions")
+        excl_save.connect("clicked", self._on_excl_save)
+        ex_row = Gtk.Box(spacing=6)
+        ex_row.pack_start(self.excl_e, True, True, 0)
+        ex_row.pack_end(excl_save, False, False, 0)
+        sbox.pack_start(ex_row, False, False, 0)
+        exp.add(sbox)
+        root.pack_start(exp, False, False, 0)
+
+        foot = Gtk.Box(spacing=8)
+        clr = Gtk.Button(label="Clear Unpinned")
+        clr.connect("clicked", self._on_clear_unpinned)
+        clr_all = Gtk.Button(label="Clear All")
+        clr_all.connect("clicked", self._on_clear_all)
+        foot.pack_start(clr, True, True, 0)
+        foot.pack_end(clr_all, False, False, 0)
+        root.pack_end(foot, False, False, 0)
 
         self._record_current()
         self.populate()
@@ -98,49 +231,138 @@ class ClipboardWindow(Gtk.Window):
     def _record_current(self) -> bool:
         if self.data["paused"]:
             return False
+        if is_excluded_app(get_active_window_class(), self.data["excluded_apps"]):
+            return False
+
+        # Try image first
+        img_bytes = read_system_clipboard_image()
+        if img_bytes:
+            digest = hashlib.sha256(img_bytes).hexdigest()[:16]
+            CLIP_IMG_DIR.mkdir(parents=True, exist_ok=True)
+            img_path = CLIP_IMG_DIR / f"{digest}.png"
+            if not img_path.exists():
+                img_path.write_bytes(img_bytes)
+                try:
+                    os.chmod(img_path, 0o600)
+                except Exception:
+                    pass
+            if self.data["items"] and self.data["items"][0].get("hash") == digest:
+                return False
+            existing = [x for x in self.data["items"] if x.get("hash") == digest]
+            pinned = existing[0]["pinned"] if existing else False
+            self.data["items"] = [x for x in self.data["items"] if x.get("hash") != digest]
+            self.data["items"].insert(0, {
+                "kind": "image",
+                "hash": digest,
+                "image_path": str(img_path),
+                "label": f"Image ({len(img_bytes) // 1024 or 1} KB)",
+                "text": "",
+                "pinned": pinned,
+                "ts": int(time.time()),
+            })
+            self.data["items"] = prune_items(self.data["items"], self.data["max_items"])
+            save_clip_data(self.data)
+            return True
+
         try:
             txt = read_system_clipboard()
         except Exception:
             return False
         if not txt or not txt.strip():
             return False
-        existing = [x for x in self.data["items"] if x["text"] == txt]
-        if existing and self.data["items"][0]["text"] == txt:
+        existing = [x for x in self.data["items"] if x.get("kind", "text") == "text" and x.get("text") == txt]
+        if existing and self.data["items"][0].get("text") == txt:
             return False
         pinned = existing[0]["pinned"] if existing else False
-        self.data["items"] = [x for x in self.data["items"] if x["text"] != txt]
-        self.data["items"].insert(0, {"text": txt[:4000], "pinned": pinned})
-        self.data["items"] = self.data["items"][:40]
+        self.data["items"] = [x for x in self.data["items"] if not (x.get("kind", "text") == "text" and x.get("text") == txt)]
+        self.data["items"].insert(0, {"kind": "text", "text": txt[:8000], "label": txt[:120], "pinned": pinned, "ts": int(time.time())})
+        self.data["items"] = prune_items(self.data["items"], self.data["max_items"])
         save_clip_data(self.data)
         return True
+
+    def _on_search(self, entry):
+        self.query = entry.get_text()
+        self.populate()
 
     def _on_pause(self, sw, _):
         self.data["paused"] = sw.get_active()
         save_clip_data(self.data)
 
-    def _on_clear(self, _):
+    def _on_limit_changed(self, sp):
+        self.data["max_items"] = int(sp.get_value())
+        self.data["items"] = prune_items(self.data["items"], self.data["max_items"])
+        save_clip_data(self.data)
+        self.populate()
+
+    def _on_excl_save(self, *_):
+        apps = [a.strip().lower() for a in self.excl_e.get_text().split(",") if a.strip()]
+        self.data["excluded_apps"] = apps
+        save_clip_data(self.data)
+
+    def _on_clear_unpinned(self, _):
         self.data["items"] = [x for x in self.data["items"] if x.get("pinned")]
+        save_clip_data(self.data)
+        self.populate()
+
+    def _on_clear_all(self, _):
+        for it in self.data["items"]:
+            if it.get("image_path"):
+                try:
+                    Path(it["image_path"]).unlink(missing_ok=True)
+                except Exception:
+                    pass
+        self.data["items"] = []
+        save_clip_data(self.data)
+        self.populate()
+
+    def _delete_item(self, item: dict):
+        if item.get("image_path"):
+            try:
+                Path(item["image_path"]).unlink(missing_ok=True)
+            except Exception:
+                pass
+        self.data["items"] = [x for x in self.data["items"] if x is not item]
         save_clip_data(self.data)
         self.populate()
 
     def populate(self):
         for c in self.listbox.get_children():
             self.listbox.remove(c)
-        if not self.data["items"]:
-            lbl = Gtk.Label(label="Clipboard is empty. Copy text to see history here.")
+        visible = filter_items(self.data["items"], self.query)
+        if not visible:
+            lbl = Gtk.Label(label="No matching clipboard entries." if self.query else "Clipboard is empty. Copy text or an image.")
             lbl.set_opacity(0.6)
             self.listbox.pack_start(lbl, False, False, 16)
         else:
-            for item in self.data["items"]:
+            for item in visible:
                 card = Gtk.Box(spacing=6)
                 card.get_style_context().add_class("sanos-card")
-                preview = item["text"].replace("\n", " ")[:70]
-                b = Gtk.Button(label=preview)
-                b.get_style_context().add_class("flat")
-                b.connect("clicked", lambda _, t=item["text"]: write_system_clipboard(t))
-                card.pack_start(b, True, True, 0)
+                if item.get("kind") == "image" and item.get("image_path") and Path(item["image_path"]).exists():
+                    ib = Gtk.Button()
+                    ib.get_style_context().add_class("flat")
+                    row_i = Gtk.Box(spacing=8)
+                    try:
+                        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(item["image_path"], 64, 40, True)
+                        row_i.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+                    except Exception:
+                        pass
+                    row_i.pack_start(Gtk.Label(label=item.get("label", "PNG Image"), xalign=0), True, True, 0)
+                    ib.add(row_i)
+                    ib.connect("clicked", lambda _, p=item["image_path"]: write_system_clipboard_image(Path(p)))
+                    card.pack_start(ib, True, True, 0)
+                else:
+                    preview = str(item.get("text", "")).replace("\n", " ")[:68]
+                    b = Gtk.Button(label=preview)
+                    b.get_style_context().add_class("flat")
+                    b.connect("clicked", lambda _, t=item.get("text", ""): write_system_clipboard(t))
+                    card.pack_start(b, True, True, 0)
 
-                pin = Gtk.ToggleButton(label="Pin" if not item.get("pinned") else "Pinned")
+                del_b = Gtk.Button(label="Delete")
+                del_b.get_style_context().add_class("flat")
+                del_b.connect("clicked", lambda _, it=item: self._delete_item(it))
+                card.pack_end(del_b, False, False, 0)
+
+                pin = Gtk.ToggleButton(label="Pinned" if item.get("pinned") else "Pin")
                 pin.set_active(bool(item.get("pinned")))
 
                 def toggle_pin(tb, it=item):

@@ -504,6 +504,221 @@ if (not conflicts
 else:
     ERRORS.append(f"Shortcut/Theme/Error checks failed: conflicts={conflicts}, len={len(default_sc)}")
 
+# 12. SanOS 1.7 Branding Suite, Plymouth, Animation Controls, Installer Modes & Linux Migration tests
+brand_dir = ROOT / "packages/sanos-branding/usr/share/sanos/branding"
+required_logos = {
+    "primary": ["220", "440"],
+    "symbol": ["24", "48", "128", "256"],
+    "mono": ["24", "48", "128", "256"],
+    "light": ["220", "440"],
+    "dark": ["220", "440"],
+    "app": ["24", "48", "128", "256"],
+    "splash": ["24", "48", "128", "256"],
+    "installer": ["24", "48", "128", "256"],
+}
+missing_logos = []
+for variant, sizes in required_logos.items():
+    svg_p = brand_dir / f"sanos-logo-{variant}.svg"
+    if not svg_p.exists() or svg_p.stat().st_size == 0:
+        missing_logos.append(str(svg_p))
+    for sz in sizes:
+        png_p = brand_dir / f"sanos-logo-{variant}-{sz}.png"
+        if not png_p.exists() or png_p.stat().st_size == 0:
+            missing_logos.append(str(png_p))
+if not missing_logos:
+    print(f"[PASS] Original 8-variant SanOS logo suite ({sum(len(v)+1 for v in required_logos.values())} SVG/PNG files) verified")
+else:
+    ERRORS.append(f"Missing/empty logo assets: {missing_logos}")
+
+ply_script = (ROOT / "packages/sanos-branding/usr/share/plymouth/themes/sanos/sanos.script").read_text(encoding="utf-8")
+ply_checks = ["SetQuitFunction", "shutdown", "reboot", "sheen", "dots"]
+if all(tok in ply_script for tok in ply_checks):
+    print("[PASS] Plymouth sanos.script contains fade-in, light sweep sheen, geometric dots, shutdown/reboot & SetQuitFunction")
+else:
+    ERRORS.append(f"Plymouth script missing expected tokens: {[t for t in ply_checks if t not in ply_script]}")
+
+import sanos_anim as sanim
+p_fast = sanim.effective_profile({"animation_quality": "full", "animation_speed": 1.5, "blur_intensity": 8, "reduced_motion": False})
+p_slow = sanim.effective_profile({"animation_quality": "full", "animation_speed": 0.5, "blur_intensity": 2, "reduced_motion": False})
+p_clamp = sanim.effective_profile({"animation_quality": "full", "animation_speed": 9.9, "blur_intensity": 99, "reduced_motion": False})
+if p_fast["duration_ms"] < p_slow["duration_ms"] and p_clamp["animation_speed"] == 1.5 and p_clamp["blur_intensity"] == 10:
+    print(f"[PASS] Animation Engine honors animation_speed & blur_intensity (fast={p_fast['duration_ms']}ms, slow={p_slow['duration_ms']}ms, clamp ok)")
+else:
+    ERRORS.append(f"Animation speed/blur checks failed: fast={p_fast}, slow={p_slow}, clamp={p_clamp}")
+
+import py_compile
+for py_script in [
+    ROOT / "packages/sanos-installer/usr/bin/sanos-linux-migrate",
+    ROOT / "packages/sanos-installer/usr/bin/sanos-installer",
+    ROOT / "packages/sanos-installer/usr/lib/sanos/sanos-install-backend",
+]:
+    py_compile.compile(str(py_script), doraise=True)
+print("[PASS] py_compile passed for sanos-linux-migrate, sanos-installer, and sanos-install-backend")
+
+backend = str(ROOT / "packages/sanos-installer/usr/lib/sanos/sanos-install-backend")
+with tempfile.TemporaryDirectory(prefix="sanos-test-inst-") as td:
+    tdp = Path(td)
+    # 1) Refuses real install without --confirm-wipe YES
+    c_sb = tdp / "sb.json"
+    c_sb.write_text(json.dumps({
+        "disk": "/dev/vda", "username": "alice", "password": "secret",
+        "install_type": "single-boot", "fs_type": "ext4", "swap_mode": "zram",
+    }))
+    r_block = subprocess.run([sys.executable, backend, "--config", str(c_sb)], capture_output=True, text=True)
+    # 2) Refuses empty disk on single-boot dry-run (never guess disk!)
+    c_empty = tdp / "empty.json"
+    c_empty.write_text(json.dumps({
+        "disk": "", "username": "alice", "password": "secret", "install_type": "single-boot",
+    }))
+    r_empty = subprocess.run([sys.executable, backend, "--config", str(c_empty), "--dry-run"], capture_output=True, text=True)
+    # 3) Single-boot dry-run succeeds with bootloader verification
+    r_sb = subprocess.run([sys.executable, backend, "--config", str(c_sb), "--dry-run"], capture_output=True, text=True)
+    # 4) Dual-boot dry-run preserves partition table & enables os-prober + custom timeout
+    c_db = tdp / "db.json"
+    c_db.write_text(json.dumps({
+        "disk": "/dev/sda", "username": "alice", "password": "secret",
+        "install_type": "dual-boot", "manual_root": "/dev/sda3", "manual_efi": "/dev/sda1",
+        "grub_timeout": 10, "grub_default": "saved",
+    }))
+    r_db = subprocess.run([sys.executable, backend, "--config", str(c_db), "--dry-run"], capture_output=True, text=True)
+    # 5) Manual dry-run with /home preservation & swapfile
+    c_man = tdp / "man.json"
+    c_man.write_text(json.dumps({
+        "disk": "", "username": "alice", "password": "secret",
+        "install_type": "manual", "manual_root": "/dev/nvme0n1p3", "manual_efi": "/dev/nvme0n1p1",
+        "manual_home": "/dev/nvme0n1p4", "swap_mode": "swapfile", "fs_type": "ext4",
+    }))
+    r_man = subprocess.run([sys.executable, backend, "--config", str(c_man), "--dry-run"], capture_output=True, text=True)
+    # 6) Bootloader repair dry-run
+    r_rep = subprocess.run([sys.executable, backend, "--repair-bootloader", "--root", "/dev/sda3", "--efi", "/dev/sda1", "--dry-run"], capture_output=True, text=True)
+
+    if (r_block.returncode == 2
+        and r_empty.returncode == 1
+        and r_sb.returncode == 0 and "[VERIFY]" in r_sb.stdout
+        and r_db.returncode == 0 and "GRUB_DISABLE_OS_PROBER=false" in r_db.stdout and "GRUB_TIMEOUT=10" in r_db.stdout and "mklabel" not in r_db.stdout
+        and r_man.returncode == 0 and "swapfile" in r_man.stdout and "/home partition /dev/nvme0n1p4 without formatting" in r_man.stdout
+        and r_rep.returncode == 0 and "Bootloader repair completed" in r_rep.stdout):
+        print("[PASS] Installer backend guards, single-boot/dual-boot/manual dry-runs & bootloader repair verified")
+    else:
+        ERRORS.append(
+            f"Installer backend checks failed: block={r_block.returncode}, empty={r_empty.returncode}, "
+            f"sb={r_sb.returncode}, db={r_db.returncode}, man={r_man.returncode}, rep={r_rep.returncode}"
+        )
+
+# Verify Method C (sanos-linux-migrate) pure-Python helpers without requiring host GTK3
+import importlib.machinery, importlib.util
+spec_m = importlib.util.spec_from_loader(
+    "sanos_linux_migrate",
+    importlib.machinery.SourceFileLoader("sanos_linux_migrate", str(ROOT / "packages/sanos-installer/usr/bin/sanos-linux-migrate")),
+)
+# Only check file tokens since host python3 lacks gi
+mig_src = (ROOT / "packages/sanos-installer/usr/bin/sanos-linux-migrate").read_text(encoding="utf-8")
+if "build_grub_loopback_snippet" in mig_src and "compute_sha256" in mig_src and "parse_sha256sums" in mig_src:
+    print("[PASS] Method C (sanos-linux-migrate) ISO verification & GRUB loopback preview structure verified")
+else:
+    ERRORS.append("sanos-linux-migrate missing expected verification/loopback helpers")
+
+# 13. Stage 6 — Update Center, Health Assistant, Focus/DND, Clipboard & File Utilities tests
+sys.path.insert(0, str(ROOT / "packages/sanos-centres/usr/lib/sanos"))
+sys.path.insert(0, str(ROOT / "packages/sanos-files/usr/lib/sanos"))
+import sanos_update_backend as ub
+import sanos_health as sh
+import sanos_focus as sf
+import sanos_file_utils as fu
+import datetime as _dt
+import tarfile as _tarfile
+import io as _io
+
+for py_s6 in [
+    ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_update_backend.py",
+    ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_health.py",
+    ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_centres.py",
+    ROOT / "packages/sanos-desktop/usr/lib/sanos/sanos_focus.py",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-clipboard",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-shell",
+    ROOT / "packages/sanos-files/usr/lib/sanos/sanos_file_utils.py",
+    ROOT / "packages/sanos-files/usr/bin/sanos-files",
+    ROOT / "packages/sanos-settings/usr/bin/sanos-settings",
+]:
+    py_compile.compile(str(py_s6), doraise=True)
+print("[PASS] py_compile passed for all Stage 6 Python modules & apps")
+
+# Update Center parsing, classification, security audit, honest recovery point, error explanations
+sample_apt = (
+    "Listing... Done\n"
+    "openssl/trixie-security 3.5.1-1 amd64 [upgradable from: 3.5.0-1]\n"
+    "linux-image-amd64/trixie 6.12.10-1 amd64 [upgradable from: 6.12.9-1]\n"
+    "mousepad/trixie 0.6.4-1 amd64 [upgradable from: 0.6.3-1]\n"
+)
+parsed_u = ub.parse_apt_upgradable(sample_apt)
+cats = {x["name"]: x["category"] for x in parsed_u}
+sz_tot, sz_map = ub.parse_apt_print_uris_size("'http://deb.debian.org/a.deb' openssl_3.5.1.deb 2048 MD5Sum:abc\n")
+sec_a = ub.audit_apt_security()
+with tempfile.TemporaryDirectory(prefix="sanos-test-s6-") as td:
+    tdp = Path(td)
+    rp = ub.create_recovery_point("test", root_dir=tdp / "rp")
+    # Honest recovery point: never pretends to be a full snapshot
+    assert rp["is_full_snapshot"] is False and rp["snapshot_type"] == "package-state-only"
+    assert "NOT a full filesystem snapshot" in rp["limitation"]
+    # Focus/DND & Quiet Hours (midnight wrap)
+    fst = {"dnd": False, "focus_until": 0.0, "quiet_enabled": True, "quiet_start": "22:00", "quiet_end": "07:00", "muted_apps": []}
+    assert sf.is_in_quiet_hours(fst, _dt.datetime(2026, 12, 30, 23, 30)) is True
+    assert sf.is_in_quiet_hours(fst, _dt.datetime(2026, 12, 30, 6, 15)) is True
+    assert sf.is_in_quiet_hours(fst, _dt.datetime(2026, 12, 30, 12, 0)) is False
+    sf.set_app_muted("ChatApp", True, path=tdp / "focus.json")
+    assert sf.is_app_muted("chatapp", sf.load_focus_state(tdp / "focus.json")) is True
+    grps = sf.group_notifications_by_app([{"app": "A", "summary": "1"}, {"app": "B", "summary": "2"}, {"app": "A", "summary": "3"}])
+    assert len(grps) == 2 and len(grps[0][1]) == 2
+    # Archive create/extract + Zip Slip & Tar Slip blocking + checksums
+    src_f = tdp / "hello.txt"
+    src_f.write_text("SanOS Stage 6 Check")
+    zp = fu.create_archive([src_f], tdp / "ok.zip", fmt="zip")
+    tp = fu.create_archive([src_f], tdp / "ok.tar.gz", fmt="tar.gz")
+    fu.extract_archive_safe(zp, tdp / "out_zip")
+    fu.extract_archive_safe(tp, tdp / "out_tar")
+    cs = fu.compute_checksums(src_f)
+    assert len(cs["sha256"]) == 64 and len(cs["sha512"]) == 128 and len(cs["md5"]) == 32
+    evil_zip = tdp / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../../escape.txt", "boom")
+    blocked_zip = False
+    try:
+        fu.extract_archive_safe(evil_zip, tdp / "out_evil")
+    except ValueError:
+        blocked_zip = True
+    evil_tar = tdp / "evil.tar"
+    with _tarfile.open(evil_tar, "w") as tf:
+        ti = _tarfile.TarInfo(name="../../escape.txt")
+        data = b"boom"
+        ti.size = len(data)
+        tf.addfile(ti, _io.BytesIO(data))
+    blocked_tar = False
+    try:
+        fu.extract_archive_safe(evil_tar, tdp / "out_evil_tar")
+    except ValueError:
+        blocked_tar = True
+    # Health Assistant report separates problems vs recommendations
+    hr = sh.collect_health_report()
+    assert hr["status"] in ("Healthy", "Minor Issues Detected", "Action Recommended")
+    assert isinstance(hr["problems"], list) and isinstance(hr["recommendations"], list)
+    # Rust CLI smoke check (du-tree, large, dupes)
+    rs_bin = str(ROOT / "packages/sanos-files/usr/bin/sanos-files-rs")
+    rc_du, out_du = fu.run_rs_tool(["du-tree", str(tdp)], bin_path=rs_bin)
+    rc_lg, out_lg = fu.run_rs_tool(["large", str(tdp), "--limit", "5"], bin_path=rs_bin)
+    rc_lg2, out_lg2 = fu.run_rs_tool(["large", str(tdp), "--limit", "20"], bin_path=rs_bin)
+    assert rc_du == 0 and "hello.txt" in out_du
+    assert rc_lg == 0 and "evil.tar" in out_lg
+    assert rc_lg2 == 0 and "hello.txt" in out_lg2
+
+if (cats == {"openssl": "security", "linux-image-amd64": "system", "mousepad": "application"}
+    and sz_tot == 2048 and sz_map.get("openssl") == 2048
+    and "signature" in ub.explain_update_error("GPG error: BAD signature")[0].lower()
+    and "disk space" in ub.explain_update_error("No space left on device")[0].lower()
+    and blocked_zip and blocked_tar):
+    print(f"[PASS] Stage 6 Update Center (parse/classify/GPG audit={sec_a['keyrings_count']} keyrings/honest recovery), Health Assistant ({hr['status']}), Focus/Quiet Hours, ZIP/TAR traversal guards & Rust CLI verified")
+else:
+    ERRORS.append(f"Stage 6 checks failed: cats={cats}, sz={sz_tot}, bzip={blocked_zip}, btar={blocked_tar}")
+
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")
     raise SystemExit(1)

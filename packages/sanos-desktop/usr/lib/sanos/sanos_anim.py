@@ -66,21 +66,28 @@ def effective_profile(cfg: dict | None = None) -> dict:
             "enabled": False,
             "duration_ms": 0,
             "frame_ms": 16,
+            "animation_speed": 1.0,
             "dock_mag": False,
             "blur": False,
+            "blur_intensity": 0,
             "picom_profile": "off",
             "hw": hw,
         }
+
+    speed = max(0.5, min(1.5, float(cfg.get("animation_speed", 1.0) or 1.0)))
+    blur_int = max(0, min(10, int(cfg.get("blur_intensity", 4) or 0)))
 
     tier = hw["tier"] if requested == "auto" else requested
     if tier == "light":
         return {
             "mode": "light",
             "enabled": True,
-            "duration_ms": 110,
+            "duration_ms": int(110 / speed),
             "frame_ms": 16,
+            "animation_speed": speed,
             "dock_mag": False,
             "blur": False,
+            "blur_intensity": 0,
             "picom_profile": "lite",
             "hw": hw,
         }
@@ -88,20 +95,24 @@ def effective_profile(cfg: dict | None = None) -> dict:
         return {
             "mode": "full",
             "enabled": True,
-            "duration_ms": 200,
+            "duration_ms": int(200 / speed),
             "frame_ms": 16,
+            "animation_speed": speed,
             "dock_mag": bool(cfg.get("dock_magnification", True)),
-            "blur": hw["has_gpu_accel"] and bool(cfg.get("transparency", True)),
+            "blur": hw["has_gpu_accel"] and bool(cfg.get("transparency", True)) and blur_int > 0,
+            "blur_intensity": blur_int,
             "picom_profile": "full",
             "hw": hw,
         }
     return {
         "mode": "standard",
         "enabled": True,
-        "duration_ms": 160,
+        "duration_ms": int(160 / speed),
         "frame_ms": 16,
+        "animation_speed": speed,
         "dock_mag": bool(cfg.get("dock_magnification", True)),
         "blur": False,
+        "blur_intensity": 0,
         "picom_profile": "lite",
         "hw": hw,
     }

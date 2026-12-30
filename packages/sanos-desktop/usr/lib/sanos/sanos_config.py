@@ -22,6 +22,10 @@ DEFAULTS = {
     "animation_quality": "auto",  # "auto" | "full" | "light" | "off"
     "animations": True,
     "macos_animations": True,
+    "animation_speed": 1.0,
+    "blur_intensity": 4,
+    "boot_animation": True,
+    "shutdown_animation": True,
     "dock_magnification": True,
     "transparency": True,
     "top_panel": True,
@@ -33,6 +37,9 @@ DEFAULTS = {
     "font_scale": 1.0,
     "display_scale": 1.0,
     "high_contrast": False,
+    "cursor_size": 24,
+    "keyboard_nav": True,
+    "visual_alert": False,
     "favorite_apps": [],
     "recent_apps": [],
     "pinned_apps": [

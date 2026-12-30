@@ -1,37 +1,120 @@
-# SanOS Fluent Boot Splash Script (lightweight, zero external deps)
-Window.SetBackgroundTopColor(0.039, 0.066, 0.133);
-Window.SetBackgroundBottomColor(0.024, 0.043, 0.094);
+# SanOS Original Glass-and-Light Boot & Shutdown Splash (Plymouth native script)
+# Zero external dependencies, lightweight for 2 GB RAM hardware.
+
+Window.SetBackgroundTopColor(0.032, 0.052, 0.105);
+Window.SetBackgroundBottomColor(0.016, 0.028, 0.062);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+cx = screen_w / 2;
+cy = screen_h / 2;
 
 logo.image = Image("logo.png");
 logo.sprite = Sprite(logo.image);
-logo.sprite.SetX(Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
-logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2 - 40);
-logo.sprite.SetOpacity(1);
+logo_w = logo.image.GetWidth();
+logo_h = logo.image.GetHeight();
+logo.sprite.SetX(cx - logo_w / 2);
+logo.sprite.SetY(cy - logo_h / 2 - 44);
+logo.sprite.SetOpacity(0.0);
 
-title.image = Image.Text("SanOS", 0.92, 0.96, 1.0, 1.0, "Inter 22");
+# Wordmark
+title.image = Image.Text("SanOS", 0.94, 0.97, 1.0, 1.0, "Inter 24");
 title.sprite = Sprite(title.image);
-title.sprite.SetX(Window.GetWidth() / 2 - title.image.GetWidth() / 2);
-title.sprite.SetY(Window.GetHeight() / 2 + logo.image.GetHeight() / 2 - 16);
+title.sprite.SetX(cx - title.image.GetWidth() / 2);
+title.sprite.SetY(cy + logo_h / 2 - 20);
+title.sprite.SetOpacity(0.0);
 
-progress = 0;
-bar_w = 220;
-bar_h = 4;
-bar_x = Window.GetWidth() / 2 - bar_w / 2;
-bar_y = Window.GetHeight() / 2 + logo.image.GetHeight() / 2 + 34;
+# Subtle moving light-sweep bar across the logo area
+sheen_box = Image.Text("   ", 0.72, 0.90, 1.0, 0.25, "Inter 32");
+sheen.sprite = Sprite(sheen_box);
+sheen.sprite.SetY(cy - 18);
+sheen.sprite.SetOpacity(0.0);
+
+# Minimal segmented geometric loading track
+dot_count = 6;
+dot_spacing = 18;
+dot_start_x = cx - ((dot_count - 1) * dot_spacing) / 2;
+dot_y = cy + logo_h / 2 + 36;
+dot_img_on = Image.Text("•", 0.38, 0.80, 1.0, 1.0, "Inter 14");
+dot_img_off = Image.Text("•", 0.35, 0.45, 0.58, 0.55, "Inter 14");
+for (i = 0; i < dot_count; i++) {
+    dots[i].sprite = Sprite(dot_img_off);
+    dots[i].sprite.SetX(dot_start_x + i * dot_spacing);
+    dots[i].sprite.SetY(dot_y);
+    dots[i].sprite.SetOpacity(0.0);
+}
+
+# Status message
+message_sprite = Sprite();
+message_sprite.SetPosition(cx - 160, dot_y + 32, 100);
+
+frame = 0;
+shutting_down = (Plymouth.GetMode() == "shutdown" || Plymouth.GetMode() == "reboot");
 
 fun refresh_callback() {
-    progress = progress + 1;
-    t = (progress % 60) / 60.0;
-    pulse = 0.72 + 0.28 * Math.Sin(progress / 12.0);
-    logo.sprite.SetOpacity(pulse);
+    frame = frame + 1;
+    if (shutting_down) {
+        # Restrained closing animation (no artificial shutdown delay)
+        fade = Math.Max(0.25, 1.0 - frame / 65.0);
+        logo.sprite.SetOpacity(fade);
+        title.sprite.SetOpacity(fade * 0.85);
+        sheen.sprite.SetOpacity(0.0);
+        for (i = 0; i < dot_count; i++) {
+            dots[i].sprite.SetOpacity(0.0);
+        }
+        return;
+    }
+
+    # 1. Smooth fade-in of logo and wordmark (frames 0..24)
+    if (frame <= 24) {
+        t = frame / 24.0;
+        eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+        logo.sprite.SetOpacity(eased);
+        title.sprite.SetOpacity(eased * 0.92);
+    } else {
+        logo.sprite.SetOpacity(1.0);
+        title.sprite.SetOpacity(0.92);
+    }
+
+    # 2. Subtle light sweep passing across logo (frames 18..78, gentle repeat)
+    sweep_phase = frame % 120;
+    if (sweep_phase >= 18 && sweep_phase <= 78) {
+        p = (sweep_phase - 18) / 60.0;
+        sheen.sprite.SetX((cx - logo_w / 2) + p * logo_w);
+        sheen.sprite.SetOpacity(0.22 * Math.Sin(p * 3.14159));
+    } else {
+        sheen.sprite.SetOpacity(0.0);
+    }
+
+    # 3. Elegant geometric progress dots
+    if (frame > 20) {
+        active = Math.Int(frame / 7) % dot_count;
+        for (i = 0; i < dot_count; i++) {
+            if (i == active) {
+                dots[i].sprite.SetImage(dot_img_on);
+                dots[i].sprite.SetOpacity(1.0);
+            } else {
+                dots[i].sprite.SetImage(dot_img_off);
+                dots[i].sprite.SetOpacity(0.45);
+            }
+        }
+    }
 }
 Plymouth.SetRefreshFunction(refresh_callback);
 
-message_sprite = Sprite();
-message_sprite.SetPosition(Window.GetWidth() / 2 - 160, bar_y + 24, 100);
+fun quit_callback() {
+    logo.sprite.SetOpacity(0.0);
+    title.sprite.SetOpacity(0.0);
+    sheen.sprite.SetOpacity(0.0);
+    for (i = 0; i < dot_count; i++) {
+        dots[i].sprite.SetOpacity(0.0);
+    }
+}
+Plymouth.SetQuitFunction(quit_callback);
+
 fun display_message_callback(text) {
-    msg = Image.Text(text, 0.75, 0.84, 0.96, 1.0, "Inter 11");
+    msg = Image.Text(text, 0.78, 0.86, 0.96, 1.0, "Inter 11");
     message_sprite.SetImage(msg);
-    message_sprite.SetX(Window.GetWidth() / 2 - msg.GetWidth() / 2);
+    message_sprite.SetX(cx - msg.GetWidth() / 2);
 }
 Plymouth.SetMessageFunction(display_message_callback);

@@ -48,25 +48,116 @@ def write_svg(name: str, body: str, defs: str = "", viewbox: str = "0 0 64 64"):
     (BRAND / "icons/hicolor/scalable/apps" / f"{name}.svg").write_text(svg, encoding="utf-8")
 
 
-def write_icon_system():
-    # 1. Original SanOS Brand Mark — precision chamfered interlocking architectural "S" ribbons (NOT 4-pane grid)
-    write_svg(
-        "sanos-logo",
-        defs="""
-        <linearGradient id="sl1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#0078d4"/></linearGradient>
-        <linearGradient id="sl2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b88d8"/><stop offset="1" stop-color="#004578"/></linearGradient>
-        <linearGradient id="sl3" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient>
-        """,
-        body="""
-        <path d="M16 10h34a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H26l-10 8V14a4 4 0 0 1 4-4z" fill="url(#sl1)"/>
-        <path d="M48 54H14a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4h24l10-8v18a4 4 0 0 1-4 4z" fill="url(#sl2)"/>
-        <path d="M14 26h28a6 6 0 0 1 6 6v0a6 6 0 0 1-6 6H22a6 6 0 0 1-6-6v0" fill="url(#sl3)" opacity="0.95"/>
-        """,
+def write_logo_suite():
+    """Original SanOS brand identity — minimal geometric glass-and-light prism mark.
+
+    Two precision chamfered curved arcs orbit a central luminous diamond facet,
+    forming a restrained, unmistakable 'S' silhouette distinct from Windows, Apple,
+    or GleamOS logos. All 8 variants share identical 64x64 proportions.
+    """
+    brand_dir = BRAND / "sanos/branding"
+    brand_dir.mkdir(parents=True, exist_ok=True)
+
+    sym_color_defs = """
+        <linearGradient id="sn_top" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#bae6fd"/>
+          <stop offset="0.52" stop-color="#38bdf8"/>
+          <stop offset="1" stop-color="#0284c7"/>
+        </linearGradient>
+        <linearGradient id="sn_bot" x1="1" y1="1" x2="0" y2="0">
+          <stop offset="0" stop-color="#1e40af"/>
+          <stop offset="0.55" stop-color="#2563eb"/>
+          <stop offset="1" stop-color="#60a5fa"/>
+        </linearGradient>
+        <linearGradient id="sn_core" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#ffffff" stop-opacity="0.96"/>
+          <stop offset="1" stop-color="#7dd3fc" stop-opacity="0.72"/>
+        </linearGradient>
+        <radialGradient id="sn_glow" cx="50%" cy="50%" r="48%">
+          <stop offset="0" stop-color="#38bdf8" stop-opacity="0.34"/>
+          <stop offset="1" stop-color="#0ea5e9" stop-opacity="0"/>
+        </radialGradient>
+    """
+    sym_geometry_color = """
+        <path d="M46 15.5C41.8 11.4 36.2 9 30.2 9C19.6 9 11 17.1 11 26.8C11 32.1 14.3 36.4 20.4 37.9L31.4 40.6C32.4 40.9 33.1 41.2 33.6 41.6L42.8 33.2C38.8 31.4 34.4 30.1 29.8 29.2C24.8 28.2 21.8 26.5 21.8 23.6C21.8 20.4 25.4 18.2 30.4 18.2C34.2 18.2 37.5 19.6 40.1 21.8L46 15.5Z" fill="url(#sn_top)"/>
+        <path d="M18 48.5C22.2 52.6 27.8 55 33.8 55C44.4 55 53 46.9 53 37.2C53 31.9 49.7 27.6 43.6 26.1L32.6 23.4C31.6 23.1 30.9 22.8 30.4 22.4L21.2 30.8C25.2 32.6 29.6 33.9 34.2 34.8C39.2 35.8 42.2 37.5 42.2 40.4C42.2 43.6 38.6 45.8 33.6 45.8C29.8 45.8 26.5 44.4 23.9 42.2L18 48.5Z" fill="url(#sn_bot)"/>
+        <polygon points="32,26.2 37.8,32 32,37.8 26.2,32" fill="url(#sn_core)"/>
+    """
+
+    def save_brand(filename: str, body: str, defs: str = "", viewbox: str = "0 0 64 64", w: int = 64, h: int = 64):
+        svg = (
+            f'<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}" width="{w}" height="{h}">\n'
+            f'  <defs>{defs}</defs>\n  {body}\n</svg>\n'
+        )
+        (brand_dir / f"{filename}.svg").write_text(svg, encoding="utf-8")
+
+    # 1. Primary logo (symbol + clean typography lockup)
+    save_brand(
+        "sanos-logo-primary",
+        defs=sym_color_defs,
+        viewbox="0 0 220 64",
+        w=220,
+        h=64,
+        body=sym_geometry_color + '<text x="72" y="42" font-family="Inter, Noto Sans, DejaVu Sans, sans-serif" font-size="32" font-weight="600" letter-spacing="-0.6" fill="#f1f5f9">San<tspan fill="#38bdf8">OS</tspan></text>',
     )
-    (BRAND / "sanos/branding/sanos-logo.svg").write_text(
+    # 2. Compact symbol-only logo
+    save_brand("sanos-logo-symbol", defs=sym_color_defs, body=sym_geometry_color)
+    # 3. Monochrome logo
+    mono_geom = (
+        '<path d="M46 15.5C41.8 11.4 36.2 9 30.2 9C19.6 9 11 17.1 11 26.8C11 32.1 14.3 36.4 20.4 37.9L31.4 40.6C32.4 40.9 33.1 41.2 33.6 41.6L42.8 33.2C38.8 31.4 34.4 30.1 29.8 29.2C24.8 28.2 21.8 26.5 21.8 23.6C21.8 20.4 25.4 18.2 30.4 18.2C34.2 18.2 37.5 19.6 40.1 21.8L46 15.5Z" fill="#e2e8f0"/>'
+        '<path d="M18 48.5C22.2 52.6 27.8 55 33.8 55C44.4 55 53 46.9 53 37.2C53 31.9 49.7 27.6 43.6 26.1L32.6 23.4C31.6 23.1 30.9 22.8 30.4 22.4L21.2 30.8C25.2 32.6 29.6 33.9 34.2 34.8C39.2 35.8 42.2 37.5 42.2 40.4C42.2 43.6 38.6 45.8 33.6 45.8C29.8 45.8 26.5 44.4 23.9 42.2L18 48.5Z" fill="#94a3b8"/>'
+        '<polygon points="32,26.2 37.8,32 32,37.8 26.2,32" fill="#f8fafc"/>'
+    )
+    save_brand("sanos-logo-mono", body=mono_geom)
+    # 4. Light-background logo (dark slate + cobalt ink)
+    save_brand(
+        "sanos-logo-light",
+        defs=sym_color_defs,
+        viewbox="0 0 220 64",
+        w=220,
+        h=64,
+        body=sym_geometry_color + '<text x="72" y="42" font-family="Inter, Noto Sans, DejaVu Sans, sans-serif" font-size="32" font-weight="600" letter-spacing="-0.6" fill="#0f172a">San<tspan fill="#0284c7">OS</tspan></text>',
+    )
+    # 5. Dark-background logo (crisp luminous glass mark on dark surface)
+    save_brand(
+        "sanos-logo-dark",
+        defs=sym_color_defs,
+        viewbox="0 0 220 64",
+        w=220,
+        h=64,
+        body='<rect width="220" height="64" rx="12" fill="#0c1220"/>' + sym_geometry_color + '<text x="72" y="42" font-family="Inter, Noto Sans, DejaVu Sans, sans-serif" font-size="32" font-weight="600" letter-spacing="-0.6" fill="#f8fafc">San<tspan fill="#38bdf8">OS</tspan></text>',
+    )
+    # 6. Small application icon (subtle glass badge)
+    save_brand(
+        "sanos-logo-app",
+        defs=sym_color_defs,
+        body='<rect x="3" y="3" width="58" height="58" rx="14" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1.4"/>' + sym_geometry_color,
+    )
+    # 7. Boot splash logo (radiant halo behind glass prism)
+    save_brand(
+        "sanos-logo-splash",
+        defs=sym_color_defs,
+        body='<circle cx="32" cy="32" r="30" fill="url(#sn_glow)"/>' + sym_geometry_color,
+    )
+    # 8. Installer logo (frosted emblem ring)
+    save_brand(
+        "sanos-logo-installer",
+        defs=sym_color_defs,
+        body='<circle cx="32" cy="32" r="29" fill="#0f172a" fill-opacity="0.86" stroke="#7dd3fc" stroke-opacity="0.45" stroke-width="1.6"/>' + sym_geometry_color,
+    )
+
+    # Sync primary system icon (sanos-logo.svg) to the clean symbol-only glass prism
+    write_svg("sanos-logo", defs=sym_color_defs, body=sym_geometry_color)
+    (brand_dir / "sanos-logo.svg").write_text(
         (BRAND / "icons/hicolor/scalable/apps/sanos-logo.svg").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+
+
+def write_icon_system():
+    # 1. Original SanOS Brand Mark & 8-variant logo suite
+    write_logo_suite()
 
     # 2. Files / Folder — sculpted Fluent amber folder
     write_svg(
