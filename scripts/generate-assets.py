@@ -313,6 +313,64 @@ def write_icon_system():
         """,
     )
 
+    # 18b. Debian .deb Package — crisp Fluent slate/crimson package card
+    write_svg(
+        "sanos-deb",
+        defs="""
+        <linearGradient id="debg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f43f5e"/><stop offset="1" stop-color="#be123c"/></linearGradient>
+        <linearGradient id="debg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#27272a"/><stop offset="1" stop-color="#18181b"/></linearGradient>
+        """,
+        body="""
+        <path d="M12 10h26l14 14v30a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4z" fill="url(#debg2)" stroke="#52525b" stroke-width="1.2"/>
+        <path d="M38 10v14h14" fill="#3f3f46"/>
+        <rect x="18" y="28" width="28" height="20" rx="3" fill="url(#debg1)"/>
+        <path d="M26 38a6 6 0 1 1 6 6c-2.5 0-3.5-1.5-3.5-3a2.2 2.2 0 0 1 2.2-2.2" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+        <rect x="18" y="18" width="14" height="3.2" rx="1.2" fill="#fb7185" opacity="0.9"/>
+        """,
+    )
+
+    # 18c. Flatpak Package — layered Fluent sky-blue/slate sandbox cube
+    write_svg(
+        "sanos-flatpak",
+        defs="""
+        <linearGradient id="fpkg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient>
+        <linearGradient id="fpkg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#38bdf8"/></linearGradient>
+        """,
+        body="""
+        <path d="M32 8L54 20.5v23L32 56 10 43.5v-23L32 8z" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6"/>
+        <path d="M32 8L54 20.5 32 33 10 20.5 32 8z" fill="url(#fpkg2)"/>
+        <path d="M32 33l22-12.5v23L32 56V33z" fill="url(#fpkg1)" opacity="0.92"/>
+        <path d="M32 33L10 20.5v23L32 56V33z" fill="#0369a1" opacity="0.95"/>
+        <path d="M32 16l10 5.8L32 27.5 22 21.8 32 16z" fill="#ffffff" opacity="0.85"/>
+        """,
+    )
+
+    # 18d. AppImage Portable Bundle — sleek Fluent indigo/slate app container
+    write_svg(
+        "sanos-appimage",
+        defs="""
+        <linearGradient id="aimg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#818cf8"/><stop offset="1" stop-color="#4f46e5"/></linearGradient>
+        """,
+        body="""
+        <rect x="8" y="8" width="48" height="48" rx="11" fill="#1e1b4b" stroke="#6366f1" stroke-width="1.5"/>
+        <rect x="14" y="14" width="36" height="36" rx="7" fill="url(#aimg1)" opacity="0.94"/>
+        <path d="M32 22v16m-7-7l7 7 7-7" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="21" y="42" width="22" height="2.8" rx="1.4" fill="#e0e7ff" opacity="0.9"/>
+        """,
+    )
+
+    # 18e. Compatibility & Play Services Diagnostics — neutral Fluent verification shield
+    write_svg(
+        "sanos-google-diag",
+        defs="""
+        <linearGradient id="gdiag1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#0369a1"/></linearGradient>
+        """,
+        body="""
+        <path d="M32 8l20 7.5v15c0 12.8-8.3 22.8-20 26.5C20.3 53.3 12 43.3 12 30.5v-15L32 8z" fill="url(#gdiag1)" stroke="#7dd3fc" stroke-width="1.4"/>
+        <path d="M23.5 32.5l5.5 5.5 11.5-12" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+        """,
+    )
+
     # 19-23. File Manager types
     write_svg("sanos-file-doc", body='<path d="M14 6h24l12 12v38a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/><path d="M38 6v12h12" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"/><rect x="19" y="25" width="24" height="3" rx="1" fill="#0078d4"/><rect x="19" y="33" width="24" height="2.4" rx="1" fill="#94a3b8"/><rect x="19" y="40" width="18" height="2.4" rx="1" fill="#94a3b8"/><rect x="19" y="47" width="22" height="2.4" rx="1" fill="#cbd5e1"/>')
     write_svg("sanos-file-iso", defs='<linearGradient id="isog" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2e8f0"/><stop offset="0.5" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/></linearGradient>', body='<circle cx="32" cy="32" r="24" fill="url(#isog)" stroke="#64748b" stroke-width="1"/><circle cx="32" cy="32" r="8" fill="#1e293b"/><circle cx="32" cy="32" r="3.5" fill="#f8fafc"/>')

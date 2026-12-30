@@ -58,6 +58,10 @@ def icon_for_path(p: Path) -> str:
         return "sanos-folder"
     if p.suffix.lower() == ".apk":
         return "sanos-apk"
+    if p.suffix.lower() == ".deb":
+        return "sanos-deb"
+    if p.suffix.lower() == ".appimage":
+        return "sanos-appimage"
     if p.suffix.lower() in (".iso", ".img"):
         return "sanos-file-iso"
     mime, _ = mimetypes.guess_type(str(p))
@@ -210,6 +214,8 @@ class FileTab(Gtk.Box):
             self.navigate(target)
         elif target.suffix.lower() == ".apk":
             launch_app(f'sanos-apk-installer "{target}"')
+        elif target.suffix.lower() in (".deb", ".appimage"):
+            launch_app(f'sanos-store --open "{target}"')
         else:
             launch_app(f'xdg-open "{target}"')
 
@@ -563,7 +569,13 @@ class SanOSFilesWindow(Gtk.Window):
             if p.is_file() and p.suffix.lower() == ".apk":
                 add("Install Android App (APK)...", lambda: launch_app(f'sanos-apk-installer "{p}"'))
                 menu.append(Gtk.SeparatorMenuItem())
-            add("Open", lambda: tab.navigate(p) if p.is_dir() else (launch_app(f'sanos-apk-installer "{p}"') if p.suffix.lower() == ".apk" else launch_app(f'xdg-open "{p}"')))
+            elif p.is_file() and p.suffix.lower() == ".deb":
+                add("Install Debian Package (.deb)...", lambda: launch_app(f'sanos-store --open "{p}"'))
+                menu.append(Gtk.SeparatorMenuItem())
+            elif p.is_file() and p.suffix.lower() == ".appimage":
+                add("Add to SanOS App Store...", lambda: launch_app(f'sanos-store --open "{p}"'))
+                menu.append(Gtk.SeparatorMenuItem())
+            add("Open", lambda: tab.navigate(p) if p.is_dir() else (launch_app(f'sanos-apk-installer "{p}"') if p.suffix.lower() == ".apk" else (launch_app(f'sanos-store --open "{p}"') if p.suffix.lower() in (".deb", ".appimage") else launch_app(f'xdg-open "{p}"'))))
             add("Open Terminal Here", lambda: launch_app(f'xfce4-terminal --working-directory="{p if p.is_dir() else tab.current_path}"'))
             menu.append(Gtk.SeparatorMenuItem())
             add("Cut", lambda: self._clip(sel, cut=True))

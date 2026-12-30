@@ -27,6 +27,7 @@ py_files = [
     ROOT / "packages/sanos-files/usr/bin/sanos-files",
     ROOT / "packages/sanos-settings/usr/bin/sanos-settings",
     ROOT / "packages/sanos-store/usr/bin/sanos-store",
+    ROOT / "packages/sanos-store/usr/lib/sanos/sanos_store_backend.py",
     ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_centres.py",
     ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_apk_parser.py",
     ROOT / "packages/sanos-centres/usr/bin/sanos-apk-installer",
@@ -66,6 +67,10 @@ assets = [
     ROOT / "packages/sanos-branding/usr/share/backgrounds/sanos/sanos-minimal.png",
     ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-logo.png",
     ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-apk.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-deb.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-flatpak.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-appimage.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-google-diag.png",
     ROOT / "packages/sanos-branding/usr/share/sounds/sanos/startup.wav",
     ROOT / "packages/sanos-branding/usr/share/sounds/sanos/notification.wav",
 ]
@@ -237,6 +242,116 @@ if (not prof_off["enabled"] and prof_off["duration_ms"] == 0
     print("[PASS] Animation Engine respects Reduce Motion, Power Saver, low-end light mode, and restrained ease curves")
 else:
     ERRORS.append(f"Animation Engine checks failed: off={prof_off}, ps={prof_ps}, lt={prof_lt}, full={prof_full}")
+
+# 9. SanOS App Store 2.0 Backend QA tests (cache, dedup, APT, .deb, AppImage, Flatpak, Google Play honesty, cancel)
+import threading
+sys.path.insert(0, str(ROOT / "packages/sanos-store/usr/lib/sanos"))
+import sanos_store_backend as sb
+
+with tempfile.TemporaryDirectory(prefix="sanos-test-store-") as td:
+    tdp = Path(td)
+    cache = sb.StoreCache(root=tdp / "cache", ttl_hours=1)
+    cache.set_json("demo:key", {"hello": "world"})
+    if cache.get_json("demo:key") == {"hello": "world"} and cache.size_bytes() > 0:
+        cache.clear()
+        if cache.size_bytes() == 0:
+            print("[PASS] StoreCache write/read/size/clear verified")
+        else:
+            ERRORS.append("StoreCache failed to clear")
+    else:
+        ERRORS.append("StoreCache read/write mismatch")
+
+    # Deduplication: APT + Flathub same app collapses; Android stays separate
+    deduped = sb.deduplicate_apps([
+        sb.AppItem(id="vlc", name="VLC Media Player", source="apt", version="3.0.21"),
+        sb.AppItem(id="org.videolan.VLC", name="VLC", source="flathub", version="3.0.21", screenshots=["https://example.com/s.png"]),
+        sb.AppItem(id="org.videolan.vlc", name="VLC for Android", source="fdroid", version="3.5.4"),
+    ], prefer_source="apt")
+    if len(deduped) == 2 and deduped[0].source == "apt" and len(deduped[0].alt_sources) == 1 and deduped[0].screenshots:
+        print("[PASS] App Store deduplication merges APT/Flathub with alt_sources while keeping Android separate")
+    else:
+        ERRORS.append(f"Deduplication failed: {deduped}")
+
+    # Real progress parsers
+    fp_apt, st_apt = sb.parse_apt_progress("Progress: [ 42%] Unpacking package")
+    fp_fl, st_fl = sb.parse_flatpak_progress("Installing app/org.gimp.GIMP 75%")
+    if fp_apt == 0.42 and fp_fl == 0.75:
+        print("[PASS] Real APT & Flatpak progress parsers verified")
+    else:
+        ERRORS.append(f"Progress parsers failed: apt={fp_apt}, flatpak={fp_fl}")
+
+    # Real APT backend check
+    apt_be = sb.AptBackend(cache)
+    if apt_be.available:
+        srch = apt_be.search("bash", limit=5)
+        gpg_ok, gpg_note = apt_be.check_gpg_status()
+        if srch and gpg_note:
+            print(f"[PASS] APT backend live query ({len(srch)} results) & GPG check: {gpg_note}")
+        else:
+            ERRORS.append(f"APT live query failed: srch={len(srch)}, gpg={gpg_note}")
+
+    # Real local .deb inspection + corrupt .deb rejection
+    sample_deb = ROOT / "output/debs/sanos-store_1.0.0_all.deb"
+    if sample_deb.exists():
+        d_good = sb.inspect_deb(sample_deb)
+        bad_deb = tdp / "corrupt.deb"
+        bad_deb.write_bytes(b"NOT_A_DEB_FILE" * 10)
+        d_bad = sb.inspect_deb(bad_deb)
+        if d_good["valid"] and d_good["package"] == "sanos-store" and not d_bad["valid"]:
+            print(f"[PASS] Local .deb inspector validated {sample_deb.name} (v{d_good['version']}) and rejected corrupt .deb")
+        else:
+            ERRORS.append(f".deb inspector failed: good={d_good}, bad={d_bad}")
+
+    # Real AppImage ELF + AI\x02 validation, integration & removal in temp dirs
+    ai_bin = tdp / "DemoApp-1.0.AppImage"
+    ai_bin.write_bytes(b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 64)
+    ai_bad = tdp / "NotAnApp.AppImage"
+    ai_bad.write_bytes(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00" + b"\x00" * 64)
+    ai_be = sb.AppImageBackend(storage_dir=tdp / "appimages", apps_dir=tdp / "apps")
+    ok_reg, item_reg, msg_reg = ai_be.register(ai_bin, copy_to_library=True)
+    bad_info = sb.inspect_appimage(ai_bad)
+    df_exists = (tdp / "apps" / "sanos-appimage-demoapp.desktop").exists()
+    ok_rm, _ = ai_be.remove("demoapp", delete_binary=True)
+    if ok_reg and item_reg and df_exists and not bad_info["valid"] and ok_rm and not (tdp / "apps" / "sanos-appimage-demoapp.desktop").exists():
+        print("[PASS] AppImage ELF/AI\\x02 validation, Start-menu shortcut integration, and clean removal verified")
+    else:
+        ERRORS.append(f"AppImage test failed: reg={ok_reg} {msg_reg}, bad={bad_info}, df={df_exists}, rm={ok_rm}")
+
+    # Real TaskRunner cancellation test (never reports success!)
+    tr = sb.TaskRunner()
+    ev = threading.Event()
+    result_box = {}
+    def _done(rc, cancelled, err):
+        result_box.update({"rc": rc, "cancelled": cancelled, "err": err})
+        ev.set()
+    tr.run(["sleep", "30"], on_done=_done)
+    threading.Event().wait(0.2)
+    tr.cancel()
+    ev.wait(5.0)
+    if result_box.get("cancelled") is True and result_box.get("rc") != 0:
+        print("[PASS] TaskRunner real subprocess cancellation verified (never reports success)")
+    else:
+        ERRORS.append(f"TaskRunner cancel failed: {result_box}")
+
+    # Google Play / GMS diagnostic honesty check
+    gp = sb.detect_google_play_status()
+    if (gp.get("state") in ("WAYDROID_NOT_INSTALLED", "WAYDROID_NOT_INITIALIZED", "VANILLA_FOSS", "GAPPS_IMAGE_STOPPED", "GAPPS_MISSING_SERVICES", "GAPPS_READY")
+        and "does NOT bypass" in gp.get("play_integrity_note", "")
+        and "F-Droid" in gp.get("foss_alternative", "")
+        and (gp.get("play_store_installed") is True or gp.get("state") != "GAPPS_READY")):
+        print(f"[PASS] Google Play/GMS diagnostic is honest: state={gp['state']}")
+    else:
+        ERRORS.append(f"Google Play diagnostic failed honesty check: {gp}")
+
+    # Flatpak graceful offline/missing handling + F-Droid offline catalog fallback
+    fp_be = sb.FlatpakBackend(cache)
+    _ = fp_be.list_installed()
+    fd_items = sb.fetch_fdroid_catalog(cache, offline=True)
+    inp_dev = sb.detect_input_devices()
+    if len(fd_items) >= 10 and "gamepad_count" in inp_dev:
+        print(f"[PASS] Flatpak graceful check, F-Droid offline catalog ({len(fd_items)} FOSS apps), and input/gamepad probe verified")
+    else:
+        ERRORS.append(f"Android/Flatpak offline checks failed: fd={len(fd_items)}, inp={inp_dev}")
 
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")

@@ -317,9 +317,24 @@ class CentresWindow(Gtk.Window):
         b_setup.connect("clicked", lambda *_: stream_cmd(
             ["sh", "-c", "echo 'Official FOSS Waydroid repo setup: https://docs.waydro.id/usage/install-on-desktops'; "
              "echo 'On Debian 13: curl -fsSL https://repo.waydro.id | sudo bash && sudo apt install -y waydroid && sudo waydroid init'"], tv, st))
-        for btn in (b_mw, b_fs, b_setup):
+        b_store = Gtk.Button(label="Android & Play Store")
+        b_store.connect("clicked", lambda *_: launch_app("sanos-store --tab android"))
+        for btn in (b_mw, b_fs, b_store, b_setup):
             row2.pack_start(btn, False, False, 0)
         b.pack_start(row2, False, False, 0)
+
+        try:
+            from sanos_store_backend import detect_google_play_status
+            gp = detect_google_play_status()
+            gp_lbl = Gtk.Label(
+                label=f"Google Play / GMS Status: {gp['state']} — {gp['summary']}",
+                xalign=0,
+            )
+            gp_lbl.set_line_wrap(True)
+            gp_lbl.set_opacity(0.78)
+            b.pack_start(gp_lbl, False, False, 0)
+        except Exception:
+            pass
 
         b.pack_start(sc, False, False, 0)
         b.pack_start(st, False, False, 0)

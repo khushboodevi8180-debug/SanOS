@@ -931,6 +931,8 @@ class SanOSShell:
                 ("Privacy Dashboard", "sanos-privacy"), ("Android & Waydroid", "sanos-android-centre"),
                 ("Linux Gaming Centre", "sanos-gaming-centre"), ("Clipboard History", "sanos-clipboard"),
                 ("APK Installer", "sanos-apk-installer"), ("Android Apps Manager", "sanos-apk-installer --manage"),
+                ("SanOS App Store", "sanos-store"), ("Android & Play Store", "sanos-store --tab android"),
+                ("Local Packages (.deb / AppImage)", "sanos-store --tab local"), ("App Store Updates", "sanos-store --tab updates"),
                 ("Workspaces (Mission Control)", "sanos-mission-control"),
                 ("Animation Settings", "sanos-settings personalization"),
                 ("Widgets & Telemetry", "sanos-widgets"),

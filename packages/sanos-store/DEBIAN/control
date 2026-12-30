@@ -1,10 +1,12 @@
 Package: sanos-store
-Version: 1.0.0
+Version: 2.0.0
 Section: admin
 Priority: optional
 Architecture: all
 Maintainer: SanOS Team <dev@sanos.local>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, sanos-desktop, pkexec
-Description: SanOS graphical APT application manager
- Browse, search, install, update, and uninstall real Debian packages via APT
- and dpkg with live streaming progress and honest error reporting.
+Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, sanos-desktop, pkexec
+Recommends: flatpak, fuse3, sanos-centres
+Description: SanOS Unified App Store & Android/Google Play Compatibility Centre
+ Browse, search, install, update, and uninstall real software from Debian APT,
+ Flatpak/Flathub, portable AppImages, local .deb packages, and optional Waydroid
+ Android / F-Droid apps with live progress, cancellation, and honest diagnostics.

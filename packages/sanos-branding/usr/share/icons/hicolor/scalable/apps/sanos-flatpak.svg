@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+        <linearGradient id="fpkg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient>
+        <linearGradient id="fpkg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#38bdf8"/></linearGradient>
+        </defs>
+  
+        <path d="M32 8L54 20.5v23L32 56 10 43.5v-23L32 8z" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6"/>
+        <path d="M32 8L54 20.5 32 33 10 20.5 32 8z" fill="url(#fpkg2)"/>
+        <path d="M32 33l22-12.5v23L32 56V33z" fill="url(#fpkg1)" opacity="0.92"/>
+        <path d="M32 33L10 20.5v23L32 56V33z" fill="#0369a1" opacity="0.95"/>
+        <path d="M32 16l10 5.8L32 27.5 22 21.8 32 16z" fill="#ffffff" opacity="0.85"/>
+        
+</svg>

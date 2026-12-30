@@ -1,9 +1,19 @@
 [Desktop Entry]
 Name=App Store
-Comment=SanOS Application Manager (APT)
-Exec=sanos-store
+Comment=SanOS Unified App Store (APT, Flatpak, Flathub, AppImage, Android)
+Exec=sanos-store --open %f
 Icon=sanos-store
 Terminal=false
 Type=Application
 Categories=System;PackageManager;
+MimeType=application/vnd.debian.binary-package;application/x-deb;
 StartupWMClass=sanos-store
+Actions=Android;Updates;
+
+[Desktop Action Android]
+Name=Android & Google Play Centre
+Exec=sanos-store --tab android
+
+[Desktop Action Updates]
+Name=Check Updates
+Exec=sanos-store --tab updates

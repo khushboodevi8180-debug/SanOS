@@ -1,4 +1,4 @@
-# SanOS 1.3 — Known Limitations & Transparency Notes
+# SanOS 1.4 — Known Limitations & Transparency Notes
 
 To remain honest and accurate about what is verified versus hardware-dependent:
 
@@ -9,4 +9,6 @@ To remain honest and accurate about what is verified versus hardware-dependent:
 5. **Dual-Boot Resizing**: Manual partitioning launches `gparted` so users can safely resize existing NTFS/ext4 partitions before selecting the target SanOS root/EFI partitions.
 6. **Boot Splash / Rounded Corners**: Rounded window corners and blur depend on compositor/GPU support (`labwc` `cornerRadius: 10` on Wayland; `picom` GLX `dual_kawase` blur on X11 when `/dev/dri/renderD*` is present). Low-end or software-rendered systems automatically switch to `picom-lite.conf` (fade-only, no blur/shadows) or `off` when Reduce Motion / Power Saver is enabled.
 7. **Native APK Installation & Waydroid Runtime**: `sanos-apk-installer` uses a pure-Python AXML parser for local inspection/validation without needing Waydroid installed, and optionally enriches metadata via `aapt2`/`aapt`. Actual Android app installation, launching, and uninstallation require a Waydroid-initialized system with kernel `binder` support and a compatible GPU/Wayland session; ARM-only APKs on `x86_64` are flagged during inspection unless an ARM translation layer is configured.
+8. **Google Play Store, Play Services & Play Integrity**: SanOS never bundles or redistributes proprietary Google packages and never bypasses Google device certification or Play Integrity. Users who want Google Play may initialize the official upstream Waydroid `GAPPS` image (`sudo waydroid init -s GAPPS -f`) and register their own device Android ID at `https://www.google.com/android/uncertified/` if prompted. Apps enforcing hardware-backed Play Integrity may still decline to run in containers. The 100% open-source F-Droid Android catalogue works without Google services.
+9. **Ratings & Reviews**: SanOS App Store only displays ratings when a trustworthy live upstream source provides them; it never fabricates star ratings or user reviews.
 

@@ -69,6 +69,8 @@ xdg-utils
 xdg-user-dirs
 shared-mime-info
 desktop-file-utils
+flatpak
+fuse3
 xdg-desktop-portal
 xdg-desktop-portal-wlr
 xdg-desktop-portal-gtk

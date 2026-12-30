@@ -231,3 +231,77 @@ entry, menuitem, row, notebook tab {
                 border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* SanOS App Store — Commercial Fluent 2 surfaces & badges */
+.sanos-store-rail {
+    background-color: #1c1c1c;
+    border-right: 1px solid @sanos_border;
+    padding: 8px 6px;
+}
+
+.sanos-store-header {
+    background-color: #1f1f1f;
+    border-bottom: 1px solid @sanos_border;
+    padding: 10px 16px;
+}
+
+.sanos-store-hero {
+    background-image: linear-gradient(125deg, #16304c 0%, #1d2a3d 55%, #24262c 100%);
+    border: 1px solid rgba(96, 205, 255, 0.22);
+    border-radius: 8px;
+    padding: 20px 22px;
+}
+
+.sanos-tile {
+    background-color: @sanos_surface;
+    border: 1px solid @sanos_border;
+    border-radius: 6px;
+    padding: 12px 14px;
+    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sanos-tile:hover {
+    background-color: @sanos_surface_2;
+    border-color: @sanos_border_strong;
+}
+
+.sanos-badge {
+    border-radius: 4px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #e4e4e7;
+}
+
+.sanos-badge-apt { background-color: rgba(244, 63, 94, 0.20); color: #fda4af; }
+.sanos-badge-flatpak { background-color: rgba(56, 189, 248, 0.20); color: #7dd3fc; }
+.sanos-badge-flathub { background-color: rgba(14, 165, 233, 0.22); color: #7dd3fc; }
+.sanos-badge-appimage { background-color: rgba(129, 140, 248, 0.22); color: #c7d2fe; }
+.sanos-badge-deb { background-color: rgba(251, 113, 133, 0.22); color: #fecdd3; }
+.sanos-badge-android { background-color: rgba(52, 211, 153, 0.20); color: #6ee7b7; }
+.sanos-badge-fdroid { background-color: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.sanos-badge-ok { background-color: rgba(108, 203, 95, 0.20); color: #86efac; }
+.sanos-badge-warn { background-color: rgba(251, 191, 36, 0.20); color: #fde68a; }
+.sanos-badge-err { background-color: rgba(248, 113, 113, 0.20); color: #fca5a5; }
+
+.sanos-pill {
+    border-radius: 14px;
+    padding: 4px 12px;
+    min-height: 24px;
+    font-size: 12px;
+}
+
+.sanos-pill.active {
+    background-color: @sanos_accent;
+    color: #ffffff;
+    border-color: transparent;
+}
+
+.sanos-drawer {
+    background-color: #1c1c1c;
+    border-top: 1px solid @sanos_border;
+    padding: 10px 16px;
+}
+
+
