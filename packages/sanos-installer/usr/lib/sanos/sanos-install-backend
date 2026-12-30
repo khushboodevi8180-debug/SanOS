@@ -361,9 +361,14 @@ def install_system(cfg: dict, dry_run: bool = False) -> int:
         else:
             log_print(f"[CMD] chroot {target} chpasswd ({username}:<redacted>)")
 
-        # Remove live-only autologin/user artifacts if present
+        # Remove ALL live-only autologin/user/polkit artifacts so installed SanOS requires normal auth
         run(["chroot", str(target), "apt-get", "purge", "-y", "live-boot", "live-config", "live-config-systemd"], dry_run, check=False)
-        run(["chroot", str(target), "rm", "-f", "/etc/lightdm/lightdm.conf.d/99-sanos-live.conf"], dry_run, check=False)
+        run(["chroot", str(target), "systemctl", "disable", "sanos-live-session.service"], dry_run, check=False)
+        run(["chroot", str(target), "rm", "-f",
+             "/etc/lightdm/lightdm.conf.d/99-sanos-live.conf",
+             "/etc/polkit-1/rules.d/50-sanos-live-preview.rules",
+             "/var/lib/AccountsService/users/sanos-live"], dry_run, check=False)
+        run(["chroot", str(target), "userdel", "-r", "sanos-live"], dry_run, check=False)
 
         if auto_login:
             log_print(f"[CONFIG] Enabling automatic LightDM login for user {username}")

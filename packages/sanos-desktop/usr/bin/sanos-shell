@@ -652,7 +652,7 @@ class SanOSShell:
             flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
             flow.set_halign(Gtk.Align.START)
             flow.set_valign(Gtk.Align.START)
-            flow.set_margin_top(24)
+            flow.set_margin_top(44)
             flow.set_margin_start(20)
             flow.set_row_spacing(12)
             flow.set_column_spacing(12)

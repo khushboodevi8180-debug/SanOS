@@ -1,0 +1,93 @@
+#!/bin/sh
+# SanOS Live Preview Session Setup
+# Runs ONLY during a live ISO/USB boot (boot=live AND /run/live/medium present).
+# Never runs on an installed system and never creates a hardcoded password or root access.
+set -eu
+
+# Double safety guard: refuse to execute outside a genuine live boot
+if ! grep -qw 'boot=live' /proc/cmdline; then
+  exit 0
+fi
+if [ ! -d /run/live/medium ]; then
+  exit 0
+fi
+
+LIVE_USER="sanos-live"
+LIVE_FULLNAME="SanOS Live Preview"
+SESSION="sanos-wayland"
+
+for param in $(cat /proc/cmdline); do
+  case "$param" in
+    sanos-session=x11) SESSION="sanos-x11" ;;
+    sanos-session=wayland) SESSION="sanos-wayland" ;;
+  esac
+done
+
+# Create temporary unprivileged live account if absent (locked password, NO sudo/root!)
+if ! id "$LIVE_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash -c "$LIVE_FULLNAME" "$LIVE_USER"
+fi
+
+# Ensure password stays locked (no hardcoded password) and user is NOT in sudo/root groups
+passwd -l "$LIVE_USER" >/dev/null 2>&1 || true
+gpasswd -d "$LIVE_USER" sudo >/dev/null 2>&1 || true
+
+# Add only standard desktop/hardware access groups that exist on this system
+for grp in audio video netdev plugdev bluetooth render input lpadmin; do
+  if getent group "$grp" >/dev/null 2>&1; then
+    usermod -aG "$grp" "$LIVE_USER" >/dev/null 2>&1 || true
+  fi
+done
+
+# Populate live home directory with skel files (including Install SanOS desktop shortcut)
+LIVE_HOME="/home/${LIVE_USER}"
+mkdir -p "$LIVE_HOME/.config/sanos" "$LIVE_HOME/Desktop"
+if [ -d /etc/skel ]; then
+  cp -rn /etc/skel/. "$LIVE_HOME/" 2>/dev/null || true
+fi
+printf 'SanOS Live Preview session — changes are stored in RAM and reset on reboot.\n' \
+  > "$LIVE_HOME/.config/sanos/live-preview.flag"
+chown -R "${LIVE_USER}:${LIVE_USER}" "$LIVE_HOME"
+chmod 755 "$LIVE_HOME"
+
+# Configure LightDM autologin strictly in live RAM tmpfs (never baked into installed systems)
+mkdir -p /etc/lightdm/lightdm.conf.d
+cat > /etc/lightdm/lightdm.conf.d/99-sanos-live.conf <<EOF
+[Seat:*]
+autologin-user=${LIVE_USER}
+autologin-user-timeout=0
+autologin-session=${SESSION}
+greeter-hide-users=false
+allow-guest=false
+EOF
+chmod 644 /etc/lightdm/lightdm.conf.d/99-sanos-live.conf
+
+# Allow ONLY the explicit SanOS installer backend via Polkit during live preview
+# (does NOT grant general root, sudo, or shell access to sanos-live)
+if [ -d /etc/polkit-1 ]; then
+  mkdir -p /etc/polkit-1/rules.d
+  cat > /etc/polkit-1/rules.d/50-sanos-live-preview.rules <<'EOF'
+// Temporary live-preview rule only (removed on disk installation).
+// Allows sanos-live to run ONLY the explicit SanOS installer action.
+polkit.addRule(function(action, subject) {
+    if (subject.user === "sanos-live" && subject.local && subject.active) {
+        if (action.id === "org.sanos.installer") {
+            return polkit.Result.YES;
+        }
+    }
+});
+EOF
+  chmod 644 /etc/polkit-1/rules.d/50-sanos-live-preview.rules
+fi
+
+# Ensure AccountsService shows a friendly display name without exposing root
+if [ -d /var/lib/AccountsService/users ]; then
+  cat > "/var/lib/AccountsService/users/${LIVE_USER}" <<EOF
+[User]
+Session=${SESSION}
+SystemAccount=false
+EOF
+  chmod 644 "/var/lib/AccountsService/users/${LIVE_USER}"
+fi
+
+exit 0

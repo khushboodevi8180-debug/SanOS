@@ -1,0 +1,15 @@
+[Unit]
+Description=SanOS Live Preview Session Setup (autologin strictly on live media)
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service systemd-user-sessions.service
+Before=lightdm.service display-manager.service
+ConditionKernelCommandLine=boot=live
+ConditionPathExists=/run/live/medium
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/sanos/sanos-live-setup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

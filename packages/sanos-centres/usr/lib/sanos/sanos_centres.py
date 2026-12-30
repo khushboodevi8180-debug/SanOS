@@ -104,7 +104,7 @@ class CentresWindow(Gtk.Window):
         super().__init__(title="SanOS System Centres")
         self.set_default_size(1040, 690)
         self.set_position(Gtk.WindowPosition.CENTER)
-        self.set_icon_name("sanos-settings")
+        self.set_icon_name("sanos-logo")
         self._active_proc: dict = {"proc": None}
 
         hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)

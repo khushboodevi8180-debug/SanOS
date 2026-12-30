@@ -4,6 +4,24 @@ All notable changes to **SanOS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags correspond to automated GitHub Actions builds publishing `SanOS-1.0-amd64.iso`, `SanOS-Setup.exe`, and `SHA256SUMS`.
 
+## [1.7.2] - 2026-12-30
+
+### Fixed
+- **Live Preview Asking for Username & Password (Root Cause Fix)**: `build/packages.list` installed `live-config` with `--no-install-recommends`, omitting Debian's `user-setup`, so `/usr/lib/live/config/0030-user-setup` exited silently without creating a live user. Added condition-gated `sanos-live-session.service` + `/usr/lib/sanos/sanos-live-setup` (`ConditionKernelCommandLine=boot=live`, `ConditionPathExists=/run/live/medium`) that creates an unprivileged, password-locked **`sanos-live`** account (no `sudo`/root!), populates `/home/sanos-live`, writes live-only LightDM autologin into RAM matching Wayland or X11 fallback (`sanos-session=x11`), and scopes a temporary Polkit rule strictly to `org.sanos.installer`.
+- **Installed-System Security Hardening**: Removed static `99-sanos-live.conf` from the base rootfs and updated `sanos-install-backend` to disable `sanos-live-session.service`, delete `99-sanos-live.conf`, `50-sanos-live-preview.rules`, AccountsService entry, and run `userdel -r sanos-live` on disk installation.
+- **UI Polish Discovered via Real QEMU Desktop Screenshots**:
+  - Offset `sanos-shell` desktop icons below the translucent top panel (`margin-top: 44`).
+  - Constrained `sanos-settings` sidebar icons uniformly to `16px` (fixing oversized `Windows Apps` icon).
+  - Updated `sanos-welcome` to clearly display **SanOS Live Preview** temporary-session notice and use `sanos-logo` window icon (`sanos_centres.py` too).
+
+### Verified
+- Real QEMU UEFI (`q35`, OVMF, `virtio-vga`, `2048 MB` RAM, `4` vCPU) boot test reached the usable **SanOS Wayland desktop** automatically as `sanos-live` with **zero login prompt**.
+- Live terminal security & perf checks inside QEMU: `uid=1000(sanos-live)` (no `sudo` group), `sudo -n true` blocked (`password is required`), `539 MB` RAM used (`1427 MB` available) with Files + Settings + System Centres + Health Assistant + Run + Terminal open, `983 MB` ZRAM swap active, `0` failed systemd units.
+- Legacy BIOS GRUB screenshot (`bios2-grub.png`) and Plymouth splash screenshot (`live-60s.png`) verified visually.
+- `python3 scripts/test-apps.py` and `bash scripts/test-security.sh` (`6/6`): **ALL PASSED**.
+
+---
+
 ## [1.7.1] - 2026-12-30
 
 ### Fixed

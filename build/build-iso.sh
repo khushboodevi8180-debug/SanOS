@@ -84,17 +84,14 @@ sudo cp "$ROOT/build/config/firefox-sanos.js" "$CHROOT/etc/firefox-esr/pref/sano
 sudo mkdir -p "$CHROOT/usr/share/polkit-1/actions"
 sudo cp "$ROOT/build/config/org.sanos.installer.policy" "$CHROOT/usr/share/polkit-1/actions/org.sanos.installer.policy"
 
-# Live session autologin for seamless "Try SanOS" experience (removed automatically on disk install!)
-sudo mkdir -p "$CHROOT/etc/lightdm/lightdm.conf.d"
-cat <<'EOF' | sudo tee "$CHROOT/etc/lightdm/lightdm.conf.d/99-sanos-live.conf" >/dev/null
-[Seat:*]
-autologin-user=live
-autologin-user-timeout=0
-autologin-session=sanos-wayland
-EOF
+# Ensure NO static autologin file is baked into the rootfs; sanos-live-session.service
+# creates it strictly in RAM when booted with boot=live and /run/live/medium present.
+sudo rm -f "$CHROOT/etc/lightdm/lightdm.conf.d/99-sanos-live.conf" \
+           "$CHROOT/etc/polkit-1/rules.d/50-sanos-live-preview.rules"
 
 # Enable essential lightweight services only
 sudo chroot "$CHROOT" systemctl enable NetworkManager lightdm bluetooth zramswap.service >/dev/null 2>&1 || true
+sudo chroot "$CHROOT" systemctl enable sanos-live-session.service
 sudo chroot "$CHROOT" systemctl set-default graphical.target >/dev/null 2>&1 || true
 
 # Set default Plymouth boot splash theme
@@ -141,18 +138,18 @@ terminal_output gfxterm
 search --no-floppy --set=root --file /live/filesystem.squashfs
 set theme=/boot/grub/themes/sanos/theme.txt
 
-menuentry "Try or Install SanOS 1.7.1 (Wayland - Recommended)" {
-    linux /live/vmlinuz boot=live components quiet splash username=live user-fullname="SanOS Live User"
+menuentry "Try SanOS (Preview) / Install SanOS 1.7.2 (Wayland)" {
+    linux /live/vmlinuz boot=live components quiet splash noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
     initrd /live/initrd
 }
 
-menuentry "Try or Install SanOS 1.7.1 (X11 Safe Graphics Fallback)" {
-    linux /live/vmlinuz boot=live components nomodeset xforcevesa username=live user-fullname="SanOS Live User"
+menuentry "Try SanOS (Preview) / Install SanOS 1.7.2 (X11 Safe Graphics)" {
+    linux /live/vmlinuz boot=live components nomodeset xforcevesa noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=x11
     initrd /live/initrd
 }
 
-menuentry "SanOS 1.7.1 (Verbose Diagnostic Boot / Serial)" {
-    linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 username=live
+menuentry "SanOS 1.7.2 (Verbose Diagnostic Boot / Serial)" {
+    linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
     initrd /live/initrd
 }
 

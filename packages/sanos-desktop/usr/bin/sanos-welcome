@@ -15,37 +15,51 @@ from sanos_config import apply_gtk_theme, is_live_session, launch_app
 
 class WelcomeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="Welcome to SanOS")
-        self.set_default_size(560, 380)
+        live = is_live_session() or "--force" in sys.argv
+        super().__init__(title="SanOS Live Preview" if live else "Welcome to SanOS")
+        self.set_default_size(580, 410)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_resizable(False)
+        self.set_icon_name("sanos-logo")
 
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         vbox.set_border_width(28)
         self.add(vbox)
 
-        logo_path = Path("/usr/share/icons/hicolor/256x256/apps/sanos-logo.png")
+        logo_path = Path("/usr/share/sanos/branding/sanos-logo-symbol-256.png")
+        if not logo_path.exists():
+            logo_path = Path("/usr/share/icons/hicolor/256x256/apps/sanos-logo.png")
         if logo_path.exists():
             pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(logo_path), 76, 76, True)
             vbox.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
 
         t = Gtk.Label()
-        t.set_markup("<span size='xx-large' weight='bold'>Welcome to SanOS</span>")
+        t.set_markup(
+            "<span size='xx-large' weight='bold'>SanOS Live Preview</span>"
+            if live else "<span size='xx-large' weight='bold'>Welcome to SanOS</span>"
+        )
         vbox.pack_start(t, False, False, 0)
 
         sub = Gtk.Label()
-        sub.set_markup("<span color='#94a3b8'>Fast, lightweight, Windows 11-inspired Linux powered by Debian 13.</span>")
+        if live:
+            sub.set_markup(
+                "<span color='#94a3b8'>Temporary preview session (user: <b>sanos-live</b>). No account or password required.\n"
+                "Changes made here stay in memory and reset on reboot; installed disks are untouched unless you install.</span>"
+            )
+        else:
+            sub.set_markup("<span color='#94a3b8'>Fast, lightweight, Windows 11-inspired Linux powered by Debian 13.</span>")
+        sub.set_justify(Gtk.Justification.CENTER)
         sub.set_line_wrap(True)
         vbox.pack_start(sub, False, False, 0)
 
         btn_row = Gtk.Box(spacing=14, homogeneous=True)
-        btn_row.set_margin_top(16)
+        btn_row.set_margin_top(12)
 
-        try_btn = Gtk.Button(label="Try SanOS")
+        try_btn = Gtk.Button(label="Continue Live Preview" if live else "Explore Desktop")
         try_btn.connect("clicked", lambda *_: Gtk.main_quit())
         btn_row.pack_start(try_btn, True, True, 0)
 
-        if is_live_session() or "--force" in sys.argv:
+        if live:
             inst_btn = Gtk.Button(label="Install SanOS")
             inst_btn.get_style_context().add_class("suggested-action")
             inst_btn.connect("clicked", lambda *_: (launch_app("sanos-installer"), Gtk.main_quit()))
