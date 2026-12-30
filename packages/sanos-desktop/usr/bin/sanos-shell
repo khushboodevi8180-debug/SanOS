@@ -13,6 +13,7 @@ import configparser
 import datetime
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -395,6 +396,7 @@ class SanOSShell:
         self.toast_win = None
         self.desktop_win = None
         self.taskbar_win = None
+        self.topbar_win = None
         self.active_app_ids = set()
         self.unread_notifs = False
 
@@ -403,8 +405,11 @@ class SanOSShell:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         (STATE_DIR / "shell.pid").write_text(str(os.getpid()), encoding="utf-8")
         signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(self.reload))
+        signal.signal(signal.SIGUSR2, lambda *_: GLib.idle_add(self._handle_ipc_cmd))
 
         self.build_desktop()
+        if self.cfg.get("top_panel", True):
+            self.build_topbar()
         self.build_taskbar()
 
         GLib.timeout_add_seconds(1, self._update_clock)
@@ -415,6 +420,158 @@ class SanOSShell:
         if self.cfg.get("sounds_enabled", True):
             GLib.timeout_add(400, lambda: (play_sound("startup"), False)[1])
 
+    def _handle_ipc_cmd(self):
+        cmd_file = STATE_DIR / "shell.cmd"
+        cmd = cmd_file.read_text(encoding="utf-8").strip() if cmd_file.exists() else "start"
+        if cmd == "search":
+            self.toggle_start_menu(focus_search=True)
+        elif cmd == "start":
+            self.toggle_start_menu(focus_search=False)
+        elif cmd == "show-desktop":
+            self.close_popups()
+        elif cmd == "quick":
+            self.toggle_quick_settings()
+        elif cmd == "notif":
+            self.toggle_notif_center()
+        return False
+
+    def _toggle_pin(self, app_id: str):
+        pins = list(self.cfg.get("pinned_apps", []))
+        if app_id in pins:
+            pins.remove(app_id)
+        else:
+            pins.append(app_id)
+        self.cfg["pinned_apps"] = pins
+        save_config(self.cfg)
+        self.reload()
+
+    def _move_pin(self, app_id: str, delta: int):
+        pins = list(self.cfg.get("pinned_apps", []))
+        if app_id not in pins:
+            return
+        i = pins.index(app_id)
+        j = max(0, min(len(pins) - 1, i + delta))
+        if i != j:
+            pins[i], pins[j] = pins[j], pins[i]
+            self.cfg["pinned_apps"] = pins
+            save_config(self.cfg)
+            self.reload()
+
+    def _toggle_fav(self, app_id: str):
+        favs = list(self.cfg.get("favorite_apps", []))
+        if app_id in favs:
+            favs.remove(app_id)
+        else:
+            favs.append(app_id)
+        self.cfg["favorite_apps"] = favs
+        save_config(self.cfg)
+
+    def _create_app_shortcut(self, app: dict):
+        desk = Path.home() / "Desktop"
+        desk.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", app["id"]).strip("-")
+        dst = desk / f"{slug}.desktop"
+        if Path(app.get("path", "")).exists():
+            shutil.copy2(app["path"], dst)
+            os.chmod(dst, 0o755)
+        else:
+            dst.write_text(
+                "[Desktop Entry]\n"
+                f"Name={app['name']}\nExec={app['exec']}\nIcon={app['icon']}\n"
+                "Terminal=false\nType=Application\n",
+                encoding="utf-8",
+            )
+            os.chmod(dst, 0o755)
+        if self.desktop_win:
+            self.desktop_win.destroy()
+            self.build_desktop()
+
+    def _app_context_menu(self, app: dict, event):
+        menu = Gtk.Menu()
+        app_id = app["id"]
+        pins = self.cfg.get("pinned_apps", [])
+        favs = self.cfg.get("favorite_apps", [])
+        def add(label, cb):
+            mi = Gtk.MenuItem(label=label)
+            mi.connect("activate", lambda *_: cb())
+            menu.append(mi)
+        add("Open", lambda: self._launch_tracked(app))
+        add("Open Fullscreen", lambda: (self.close_popups(), launch_app(f"{app['exec']} --fullscreen") if "sanos-" in app["exec"] else self._launch_tracked(app)))
+        menu.append(Gtk.SeparatorMenuItem())
+        if app_id in pins:
+            add("Unpin from Dock & Start", lambda: self._toggle_pin(app_id))
+            add("Move Left / Earlier", lambda: self._move_pin(app_id, -1))
+            add("Move Right / Later", lambda: self._move_pin(app_id, 1))
+        else:
+            add("Pin to Dock & Start", lambda: self._toggle_pin(app_id))
+        add("Remove from Favourites" if app_id in favs else "Add to Favourites", lambda: self._toggle_fav(app_id))
+        add("Create Desktop Shortcut", lambda: self._create_app_shortcut(app))
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def build_topbar(self):
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_title("SanOS Top Panel")
+        win.set_decorated(False)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
+        win.set_app_paintable(True)
+        win.get_style_context().add_class("sanos-topbar")
+        if self.cfg.get("reduced_effects") or not self.cfg.get("transparency", True):
+            win.get_style_context().add_class("opaque")
+
+        if use_layer_shell():
+            GtkLayerShell.init_for_window(win)
+            GtkLayerShell.set_layer(win, GtkLayerShell.Layer.TOP)
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.LEFT, True)
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+            GtkLayerShell.auto_exclusive_zone_enable(win)
+        else:
+            win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+            mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+            geom = mon.get_geometry()
+            win.set_default_size(geom.width, 28)
+            win.move(geom.x, geom.y)
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar.set_margin_start(10)
+        bar.set_margin_end(10)
+        bar.set_size_request(-1, 28)
+        win.add(bar)
+
+        logo_b = Gtk.Button()
+        logo_b.get_style_context().add_class("flat")
+        lhb = Gtk.Box(spacing=6)
+        lhb.pack_start(make_icon("sanos-logo", 15), False, False, 0)
+        ll = Gtk.Label()
+        ll.set_markup("<b>SanOS</b>")
+        lhb.pack_start(ll, False, False, 0)
+        logo_b.add(lhb)
+        logo_b.connect("clicked", lambda *_: self.toggle_start_menu())
+        bar.pack_start(logo_b, False, False, 0)
+
+        for lbl, cmd in (("Files", "sanos-files"), ("Store", "sanos-store"), ("Settings", "sanos-settings"), ("Workspaces", "sanos-mission-control")):
+            tb = Gtk.Button(label=lbl)
+            tb.get_style_context().add_class("flat")
+            tb.connect("clicked", lambda *_, c=cmd: launch_app(c))
+            bar.pack_start(tb, False, False, 0)
+
+        srch_b = Gtk.Button()
+        srch_b.set_tooltip_text("Unified Search (Win+S)")
+        srch_b.get_style_context().add_class("flat")
+        srch_b.add(make_icon("system-search-symbolic", 14))
+        srch_b.connect("clicked", lambda *_: self.toggle_start_menu(focus_search=True))
+        bar.pack_end(srch_b, False, False, 0)
+
+        ctrl_b = Gtk.Button(label="Control Center")
+        ctrl_b.get_style_context().add_class("flat")
+        ctrl_b.connect("clicked", lambda *_: self.toggle_quick_settings())
+        bar.pack_end(ctrl_b, False, False, 0)
+
+        win.show_all()
+        self.topbar_win = win
+
     def reload(self):
         self.cfg = load_config()
         apply_gtk_theme(self.cfg)
@@ -423,6 +580,11 @@ class SanOSShell:
         if self.desktop_win:
             self.desktop_win.destroy()
             self.build_desktop()
+        if self.topbar_win:
+            self.topbar_win.destroy()
+            self.topbar_win = None
+        if self.cfg.get("top_panel", True):
+            self.build_topbar()
         if self.taskbar_win:
             self.taskbar_win.destroy()
             self.build_taskbar()
@@ -665,6 +827,7 @@ class SanOSShell:
             self._dock_entries.append((b, icon_img, app["icon"]))
             b.connect("enter-notify-event", lambda _w, _e, i=idx: self._magnify_dock(i))
             b.connect("leave-notify-event", lambda _w, _e: self._magnify_dock(-1))
+            b.connect("button-press-event", lambda _w, e, a=app: (self._app_context_menu(a, e), True)[1] if e.button == 3 else False)
             b.connect("clicked", lambda btn, a=app: self._bounce_and_launch(btn, a))
             center.pack_start(b, False, False, 0)
 
@@ -831,17 +994,40 @@ class SanOSShell:
         pinned_page.pack_start(grid, False, False, 0)
 
         rec_lbl = Gtk.Label(xalign=0)
-        rec_lbl.set_markup("<b>Recent files</b>")
+        rec_lbl.set_markup("<b>Recent files &amp; recently installed</b>")
         pinned_page.pack_start(rec_lbl, False, False, 4)
 
         rec_box = Gtk.ListBox()
         rec_box.set_selection_mode(Gtk.SelectionMode.NONE)
-        recents = load_recent_files(5)
-        if not recents:
-            empty = Gtk.Label(label="No recent files yet.", xalign=0)
+        recents = load_recent_files(4)
+        hist_file = STATE_DIR / "install-history.json"
+        recent_inst = []
+        if hist_file.exists():
+            try:
+                hdata = json.loads(hist_file.read_text(encoding="utf-8"))
+                recent_inst = [h for h in hdata if h.get("action") == "install" and h.get("ok")][:3]
+            except Exception:
+                pass
+        if not recents and not recent_inst:
+            empty = Gtk.Label(label="No recent items yet.", xalign=0)
             empty.set_opacity(0.6)
             rec_box.add(empty)
         else:
+            for hi in recent_inst:
+                row = Gtk.ListBoxRow()
+                hb = Gtk.Box(spacing=10)
+                hb.set_margin_start(6)
+                hb.set_margin_end(6)
+                hb.set_margin_top(3)
+                hb.set_margin_bottom(3)
+                ico = "sanos-wine" if hi.get("platform") == "windows" else ("sanos-apk" if hi.get("platform") == "android" else "sanos-store")
+                hb.pack_start(make_icon(ico, 18), False, False, 0)
+                hb.pack_start(Gtk.Label(label=f"Installed: {hi.get('name', '')}", xalign=0), True, True, 0)
+                sub = Gtk.Label(label=str(hi.get("source", "")), xalign=1)
+                sub.set_opacity(0.55)
+                hb.pack_end(sub, False, False, 0)
+                row.add(hb)
+                rec_box.add(row)
             for rf in recents:
                 row = Gtk.ListBoxRow()
                 rb = Gtk.Button()
@@ -935,6 +1121,7 @@ class SanOSShell:
                 ("Local Packages (.deb / AppImage)", "sanos-store --tab local"), ("App Store Updates", "sanos-store --tab updates"),
                 ("Windows Installer (.exe / .msi)", "sanos-win-installer"), ("Windows Apps & Wine", "sanos-store --tab windows"),
                 ("Windows Settings & Prefixes", "sanos-settings windows"),
+                ("Keyboard Shortcuts", "sanos-settings shortcuts"), ("Run Dialog (Win+R)", "sanos-run"),
                 ("Workspaces (Mission Control)", "sanos-mission-control"),
                 ("Animation Settings", "sanos-settings personalization"),
                 ("Widgets & Telemetry", "sanos-widgets"),
@@ -995,6 +1182,14 @@ class SanOSShell:
                 btn.add(hb)
                 btn.connect("clicked", lambda _, p=fp: (self.close_popups(), launch_app(f'xdg-open "{p}"')))
                 res_box.add(btn)
+            store_b = Gtk.Button()
+            store_b.get_style_context().add_class("flat")
+            shb = Gtk.Box(spacing=10)
+            shb.pack_start(make_icon("sanos-store", 20), False, False, 0)
+            shb.pack_start(Gtk.Label(label=f"Search '{q}' in SanOS App Store...", xalign=0), True, True, 0)
+            store_b.add(shb)
+            store_b.connect("clicked", lambda _, qv=q: (self.close_popups(), launch_app(f'sanos-store --search "{qv}"')))
+            res_box.add(store_b)
             res_box.show_all()
             stack.set_visible_child_name("search")
 
@@ -1031,6 +1226,13 @@ class SanOSShell:
         b = Gtk.Button()
         b.get_style_context().add_class("flat")
         b.set_size_request(96, 78)
+        exec_str = app.get("exec", "")
+        if "sanos-win-launch" in exec_str:
+            b.set_tooltip_text(f"{app['name']} (Windows app)")
+        elif "sanos-android-launch" in exec_str:
+            b.set_tooltip_text(f"{app['name']} (Android app)")
+        else:
+            b.set_tooltip_text(app["name"])
         vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         vb.set_halign(Gtk.Align.CENTER)
         vb.pack_start(make_icon(app["icon"], 32), False, False, 0)
@@ -1040,6 +1242,7 @@ class SanOSShell:
         lbl.set_justify(Gtk.Justification.CENTER)
         vb.pack_start(lbl, False, False, 0)
         b.add(vb)
+        b.connect("button-press-event", lambda _w, e, a=app: (self._app_context_menu(a, e), True)[1] if e.button == 3 else False)
         b.connect("clicked", lambda *_: self._launch_tracked(app))
         return b
 

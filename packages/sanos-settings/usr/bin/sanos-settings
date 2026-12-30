@@ -97,6 +97,7 @@ SECTIONS = [
     ("network", "Network & Internet", "network-wireless-symbolic"),
     ("bluetooth", "Bluetooth", "bluetooth-active-symbolic"),
     ("devices", "Devices", "input-mouse-symbolic"),
+    ("shortcuts", "Keyboard Shortcuts", "input-keyboard-symbolic"),
     ("applications", "Applications", "applications-system-symbolic"),
     ("windows", "Windows Apps", "sanos-wine"),
     ("accounts", "Accounts", "system-users-symbolic"),
@@ -202,6 +203,7 @@ class SanOSSettingsWindow(Gtk.Window):
         combo = Gtk.ComboBoxText()
         combo.append("dark", "Dark Mode")
         combo.append("light", "Light Mode")
+        combo.append("auto", "Automatic (Light 7:00-19:00, Dark night)")
         combo.set_active_id(self.cfg.get("theme", "dark"))
 
         def on_theme(c):
@@ -211,6 +213,14 @@ class SanOSSettingsWindow(Gtk.Window):
         combo.connect("changed", on_theme)
         row.pack_end(combo, False, False, 0)
         b.pack_start(row, False, False, 0)
+
+        tp_row = Gtk.Box(spacing=10)
+        tp_row.pack_start(Gtk.Label(label="Translucent Top Panel (macOS-style menu bar):", xalign=0), True, True, 0)
+        tp_sw = Gtk.Switch()
+        tp_sw.set_active(bool(self.cfg.get("top_panel", True)))
+        tp_sw.connect("notify::active", lambda w, _: (self.cfg.__setitem__("top_panel", w.get_active()), self._apply_cfg()))
+        tp_row.pack_end(tp_sw, False, False, 0)
+        b.pack_start(tp_row, False, False, 0)
 
         arow = Gtk.Box(spacing=10)
         arow.pack_start(Gtk.Label(label="Accent Color:", xalign=0), True, True, 0)
@@ -564,6 +574,72 @@ class SanOSSettingsWindow(Gtk.Window):
         hb.pack_start(upg, False, False, 0)
         b.pack_start(hb, False, False, 0)
         b.pack_start(sc, False, False, 0)
+        box.pack_start(f, False, False, 0)
+
+    # 6b. Editable Keyboard Shortcuts (Windows 11 + macOS)
+    def _page_shortcuts(self, box):
+        try:
+            from sanos_shortcuts import (
+                apply_shortcuts_to_compositors,
+                find_conflicts,
+                format_key_display,
+                load_shortcuts,
+                reset_shortcuts,
+                save_shortcut,
+            )
+        except Exception as exc:
+            f, _b = card("Keyboard Shortcuts", f"Shortcuts module unavailable: {exc}")
+            box.pack_start(f, False, False, 0)
+            return
+
+        shortcuts = load_shortcuts()
+        conflicts = find_conflicts(shortcuts)
+
+        f, b = card(
+            "Windows 11 & macOS Keyboard Shortcuts",
+            "Customize any shortcut below using labwc/openbox notation (e.g. W-e = Win+E, W-C-Left = Win+Ctrl+Left, A-F4 = Alt+F4). Conflicts are checked automatically.",
+        )
+        if conflicts:
+            cw = Gtk.Label(
+                label="Conflicts detected: " + "; ".join(f"{format_key_display(k)} ({a} vs {c})" for k, a, c in conflicts),
+                xalign=0,
+            )
+            cw.set_line_wrap(True)
+            b.pack_start(cw, False, False, 0)
+
+        top_btns = Gtk.Box(spacing=8)
+        b_apply = Gtk.Button(label="Apply & Reload Compositor")
+        b_apply.get_style_context().add_class("suggested-action")
+        st_lbl = Gtk.Label(label="", xalign=0)
+        b_apply.connect("clicked", lambda *_: st_lbl.set_text(apply_shortcuts_to_compositors()[1]))
+        b_rst = Gtk.Button(label="Reset Defaults")
+        b_rst.connect("clicked", lambda *_: (reset_shortcuts(), apply_shortcuts_to_compositors(), self.show_section("shortcuts")))
+        top_btns.pack_start(b_apply, False, False, 0)
+        top_btns.pack_start(b_rst, False, False, 0)
+        top_btns.pack_start(st_lbl, True, True, 0)
+        b.pack_start(top_btns, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+        for idx, sc in enumerate(shortcuts):
+            lbl = Gtk.Label(label=f"{sc['label']}  ({sc['category']})", xalign=0)
+            ent = Gtk.Entry(text=sc["keys"])
+            ent.set_width_chars(14)
+            disp = Gtk.Label(label=format_key_display(sc["keys"]), xalign=0)
+            disp.set_opacity(0.68)
+            btn = Gtk.Button(label="Save")
+            def _save_row(_w, sid=sc["id"], e=ent, d=disp):
+                ok, msg = save_shortcut(sid, e.get_text())
+                st_lbl.set_text(msg)
+                if ok:
+                    d.set_text(format_key_display(e.get_text().strip()))
+                else:
+                    self._msg(msg, Gtk.MessageType.WARNING)
+            btn.connect("clicked", _save_row)
+            grid.attach(lbl, 0, idx, 1, 1)
+            grid.attach(ent, 1, idx, 1, 1)
+            grid.attach(disp, 2, idx, 1, 1)
+            grid.attach(btn, 3, idx, 1, 1)
+        b.pack_start(grid, False, False, 0)
         box.pack_start(f, False, False, 0)
 
     # 16b. Windows Applications & Isolated Wine Prefix Management

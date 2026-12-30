@@ -1631,3 +1631,43 @@ def list_windows_app_items() -> list[AppItem]:
         )
     return out
 
+
+def explain_install_error(log_text: str, rc: int = 1) -> tuple[str, str]:
+    """Translate raw APT/Flatpak/Wine/Waydroid failure logs into plain-language solutions."""
+    low = (log_text or "").lower()
+    if "could not get lock" in low or "dpkg frontend lock" in low or "unable to lock" in low:
+        return (
+            "Another software installer is busy",
+            "Wait for the current update/install to finish, then try again. No terminal is needed.",
+        )
+    if "temporary failure resolving" in low or "failed to fetch" in low or "network is unreachable" in low:
+        return (
+            "Network connection unavailable",
+            "Check Wi-Fi or Ethernet in Quick Settings, then click Refresh and retry.",
+        )
+    if "unmet dependencies" in low or "dpkg was interrupted" in low or "broken packages" in low:
+        return (
+            "Broken or interrupted package dependencies",
+            "Click 'Repair Packages' in Recovery Centre (or the button below) to resolve dependencies graphically.",
+        )
+    if "no space left on device" in low:
+        return (
+            "Insufficient disk space",
+            "Free space using SanOS Files or clear the App Store cache in Settings & Cache.",
+        )
+    if "not dismissed" in low or "not authorized" in low or rc == 126:
+        return (
+            "Administrator permission was canceled or denied",
+            "Re-run the action and enter your administrator password when prompted.",
+        )
+    if "unable to locate package" in low:
+        return (
+            "Package not found in current repositories",
+            "Click 'Refresh' to update repository lists, or search Flatpak/Flathub for this app.",
+        )
+    return (
+        f"Installation exited with code {rc}",
+        "Review the Package Output Log below for exact details. No partial installation was marked successful.",
+    )
+
+

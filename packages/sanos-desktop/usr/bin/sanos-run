@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""SanOS Run Dialog (Win+R) — Quick graphical launcher for apps, URLs, folders, or commands."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import CONFIG_DIR, apply_gtk_theme, launch_app
+
+HISTORY_FILE = CONFIG_DIR / "run-history.json"
+
+
+def _load_history() -> list[str]:
+    try:
+        if HISTORY_FILE.exists():
+            data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [str(x) for x in data[:12]]
+    except Exception:
+        pass
+    return ["sanos-files", "sanos-store", "sanos-settings", "sanos-win-installer", "sanos-apk-installer"]
+
+
+def _save_history(entry: str, hist: list[str]) -> None:
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        rows = [entry] + [x for x in hist if x != entry]
+        HISTORY_FILE.write_text(json.dumps(rows[:15], indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+class RunDialog(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Run")
+        self.set_default_size(440, 175)
+        self.set_resizable(False)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-logo")
+        self.history = _load_history()
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(18)
+        self.add(box)
+
+        hdr = Gtk.Box(spacing=12)
+        img = Gtk.Image.new_from_icon_name("system-run-symbolic", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(32)
+        hdr.pack_start(img, False, False, 0)
+        lbl = Gtk.Label(label="Type the name of an app, folder, document, or URL to open it.", xalign=0)
+        lbl.set_line_wrap(True)
+        hdr.pack_start(lbl, True, True, 0)
+        box.pack_start(hdr, False, False, 0)
+
+        self.combo = Gtk.ComboBoxText.new_with_entry()
+        for h in self.history:
+            self.combo.append_text(h)
+        entry = self.combo.get_child()
+        entry.set_placeholder_text("e.g. sanos-files, https://debian.org, ~/Documents")
+        entry.connect("activate", lambda *_: self._run())
+        box.pack_start(self.combo, False, False, 0)
+
+        btns = Gtk.Box(spacing=8)
+        b_cancel = Gtk.Button(label="Cancel")
+        b_cancel.connect("clicked", lambda *_: Gtk.main_quit())
+        b_ok = Gtk.Button(label="Open")
+        b_ok.get_style_context().add_class("suggested-action")
+        b_ok.connect("clicked", lambda *_: self._run())
+        btns.pack_end(b_ok, False, False, 0)
+        btns.pack_end(b_cancel, False, False, 0)
+        box.pack_end(btns, False, False, 0)
+
+        self.connect("key-press-event", lambda _w, e: Gtk.main_quit() if e.keyval == Gdk.KEY_Escape else False)
+
+    def _run(self):
+        text = self.combo.get_child().get_text().strip()
+        if not text:
+            return
+        _save_history(text, self.history)
+        expanded = os.path.expanduser(text)
+        if text.startswith(("https://", "http://")) or os.path.exists(expanded):
+            launch_app(f'xdg-open "{expanded}"')
+        else:
+            launch_app(text)
+        Gtk.main_quit()
+
+
+def main():
+    apply_gtk_theme()
+    win = RunDialog()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

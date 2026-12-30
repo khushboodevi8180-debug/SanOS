@@ -10,22 +10,34 @@
   </theme>
   <desktops><number>4</number></desktops>
   <keyboard>
+    <keybind key="W-d"><action name="Execute"><command>sanos-workspacectl show-desktop</command></action></keybind>
+    <keybind key="W-e"><action name="Execute"><command>sanos-files</command></action></keybind>
+    <keybind key="W-i"><action name="Execute"><command>sanos-settings</command></action></keybind>
+    <keybind key="W-l"><action name="Execute"><command>sanos-lock</command></action></keybind>
+    <keybind key="W-r"><action name="Execute"><command>sanos-run</command></action></keybind>
+    <keybind key="W-s"><action name="Execute"><command>sanos-shell-cmd search</command></action></keybind>
+    <keybind key="W-Tab"><action name="Execute"><command>sanos-mission-control</command></action></keybind>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
     <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>
     <keybind key="A-F4"><action name="Close"/></keybind>
-    <keybind key="W-Tab"><action name="Execute"><command>sanos-mission-control</command></action></keybind>
+    <keybind key="W-Left"><action name="MoveResizeTo"><x>0</x><y>28</y><width>50%</width><height>95%</height></action></keybind>
+    <keybind key="W-Right"><action name="MoveResizeTo"><x>-0</x><y>28</y><width>50%</width><height>95%</height></action></keybind>
     <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
     <keybind key="W-Down"><action name="Iconify"/></keybind>
+    <keybind key="W-C-Left"><action name="GoToDesktop"><to>left</to></action></keybind>
+    <keybind key="W-C-Right"><action name="GoToDesktop"><to>right</to></action></keybind>
+    <keybind key="W-C-d"><action name="Execute"><command>sanos-workspacectl add</command></action></keybind>
+    <keybind key="W-C-F4"><action name="Execute"><command>sanos-workspacectl remove</command></action></keybind>
     <keybind key="W-1"><action name="GoToDesktop"><to>1</to></action></keybind>
     <keybind key="W-2"><action name="GoToDesktop"><to>2</to></action></keybind>
     <keybind key="W-3"><action name="GoToDesktop"><to>3</to></action></keybind>
     <keybind key="W-4"><action name="GoToDesktop"><to>4</to></action></keybind>
-    <keybind key="W-e"><action name="Execute"><command>sanos-files</command></action></keybind>
-    <keybind key="W-i"><action name="Execute"><command>sanos-settings</command></action></keybind>
     <keybind key="W-v"><action name="Execute"><command>sanos-clipboard</command></action></keybind>
     <keybind key="W-w"><action name="Execute"><command>sanos-widgets</command></action></keybind>
-    <keybind key="W-l"><action name="Execute"><command>sanos-lock</command></action></keybind>
-    <keybind key="W-Return"><action name="Execute"><command>xfce4-terminal</command></action></keybind>
+    <keybind key="W-S-s"><action name="Execute"><command>sanos-screenshot --region</command></action></keybind>
+    <keybind key="W-Print"><action name="Execute"><command>sanos-screenshot --full</command></action></keybind>
     <keybind key="Print"><action name="Execute"><command>sanos-screenshot</command></action></keybind>
+    <keybind key="W-a"><action name="Execute"><command>sanos-store</command></action></keybind>
+    <keybind key="W-Return"><action name="Execute"><command>xfce4-terminal</command></action></keybind>
   </keyboard>
 </openbox_config>

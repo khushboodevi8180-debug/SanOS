@@ -191,6 +191,16 @@ scrollbar slider:hover { background-color: rgba(255, 255, 255, 0.40); }
     background-color: #1c1c1c;
 }
 
+.sanos-topbar {
+    background-color: rgba(24, 24, 28, 0.78);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 12px;
+}
+
+.sanos-topbar.opaque {
+    background-color: #18181c;
+}
+
 .sanos-start-panel {
     background-color: rgba(36, 36, 36, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.11);

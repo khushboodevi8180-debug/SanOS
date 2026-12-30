@@ -1,4 +1,4 @@
-# SanOS 1.5 — Verification & Testing Report
+# SanOS 1.6 — Verification & Testing Report
 
 Every claim below reflects actual commands executed in this environment.
 
@@ -9,18 +9,19 @@ Every claim below reflects actual commands executed in this environment.
 | Base OS Bootstrap | `debootstrap --arch=amd64 trixie` (GPG verified) | **PASS** |
 | Debian 13 Package Stack | `apt-get install` (`linux-image-6.12.122+deb13-amd64`, `labwc`, `openbox`, `lightdm`, `pipewire`, `network-manager`, `bluez`, `ufw`, `zram-tools`, `plymouth`, `shared-mime-info`, `desktop-file-utils`, `flatpak`, `fuse3`, apps) | **PASS** |
 | Strict FOSS Audit (chroot) | `dpkg-query -W -f='${Section}\t${Package}\n' \| grep -E '^(non-free\|contrib)'` | **PASS (0 non-free / contrib packages)** |
-| Custom `.deb` Packages | `build/build-debs.sh` (all 8 packages including `sanos-store 2.0.0` and `sanos-centres 1.2.0`) + `Packages.gz` | **PASS** |
+| Custom `.deb` Packages | `build/build-debs.sh` (all 8 packages incl. `sanos-desktop 1.2.0`, `sanos-files 1.2.0`, `sanos-settings 1.2.0`, `sanos-store 2.0.0`, `sanos-centres 1.2.0`) + `Packages.gz` | **PASS** |
 | Chroot Installation Verification | `dpkg-query` status check for every `sanos-*` package | **PASS (`install ok installed`)** |
-| XML Config Well-Formedness | Python `xml.etree.ElementTree.parse` on `sanos-win.xml`, `sanos-apk.xml` | **PASS (2/2)** |
+| XML Config Well-Formedness | Python `xml.etree.ElementTree.parse` on `sanos-win.xml`, `sanos-apk.xml`, `labwc/rc.xml`, `openbox/rc.xml` | **PASS (4/4)** |
 | Hybrid BIOS+UEFI ISO Build | `grub-mkrescue` (`xorriso 1.5.6`) + `mksquashfs` (`zstd`) | **PASS** |
 
 ## 2. Automated Application & Security Tests
 
 | Check | Result |
 |-------|--------|
-| Python syntax (`py_compile`) across all SanOS apps, App Store 2.0, Windows/Wine/Proton, APK installer & animation engine | **PASS (24/24)** |
-| Shell syntax (`sh -n` / `bash -n`) across launchers, autostart, and build scripts | **PASS (7/7)** |
+| Python syntax (`py_compile`) across all SanOS apps, Shortcut Manager, App Store 2.0, Windows/Wine/Proton, APK installer & animation engine | **PASS (27/27)** |
+| Shell syntax (`sh -n` / `bash -n`) across launchers, IPC helper, autostart, and build scripts | **PASS (8/8)** |
 | Branding assets (Fluent SVG/PNG icons including `sanos-apk`, `sanos-deb`, `sanos-flatpak`, `sanos-appimage`, `sanos-google-diag`, `sanos-wine`, `sanos-exe`, `sanos-proton`, wallpapers, WAV chimes) | **PASS (15/15)** |
+| Shortcut Manager: 25 Win11/macOS bindings, 0 conflicts, valid generated `labwc`/`openbox` XML, Auto day/night theme & Store error remediation | **PASS** |
 | Zero-emoji / zero-pictograph enforcement gate (`scripts/test-apps.py`) | **PASS** |
 | `sanos-install-backend` blocks wipe without `--confirm-wipe YES` | **PASS (exit code 2)** |
 | `sanos-install-backend --dry-run` UEFI plan (`parted`/`mkfs`/`unsquashfs`/`fstab`/`grub-install`) | **PASS** |

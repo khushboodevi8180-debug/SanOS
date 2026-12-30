@@ -16,8 +16,11 @@ py_files = [
     ROOT / "scripts/generate-assets.py",
     ROOT / "packages/sanos-desktop/usr/lib/sanos/sanos_config.py",
     ROOT / "packages/sanos-desktop/usr/lib/sanos/sanos_anim.py",
+    ROOT / "packages/sanos-desktop/usr/lib/sanos/sanos_shortcuts.py",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-animctl",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-mission-control",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-run",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-workspacectl",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-shell",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-clipboard",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-widgets",
@@ -48,6 +51,7 @@ for f in py_files:
 # 2. Shell script syntax verification
 sh_files = [
     ROOT / "packages/sanos-desktop/usr/bin/sanos-lock",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-shell-cmd",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-session-wayland",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-session-x11",
     ROOT / "packages/sanos-desktop/usr/share/sanos/defaults/labwc/autostart",
@@ -469,12 +473,36 @@ if len(dedup3) == 3:
 else:
     ERRORS.append(f"3-platform deduplication collapsed distinct platforms: {dedup3}")
 
-# Validate sanos-win.xml well-formedness
+# Validate all XML config & MIME files well-formedness
 import xml.etree.ElementTree as ET
 for xf in (ROOT / "packages/sanos-centres/usr/share/mime/packages/sanos-win.xml",
-           ROOT / "packages/sanos-centres/usr/share/mime/packages/sanos-apk.xml"):
+           ROOT / "packages/sanos-centres/usr/share/mime/packages/sanos-apk.xml",
+           ROOT / "packages/sanos-desktop/usr/share/sanos/defaults/labwc/rc.xml",
+           ROOT / "packages/sanos-desktop/usr/share/sanos/defaults/openbox/rc.xml"):
     ET.parse(str(xf))
-print("[PASS] MIME XML files (sanos-win.xml & sanos-apk.xml) are strictly well-formed")
+print("[PASS] XML configs & MIME files (sanos-win, sanos-apk, labwc rc.xml, openbox rc.xml) are strictly well-formed")
+
+# 11. Keyboard Shortcut Manager, Auto Theme & Error Remediation tests
+import sanos_shortcuts as sck
+import sanos_config as scfg
+
+default_sc = sck.load_shortcuts()
+conflicts = sck.find_conflicts(default_sc)
+labwc_kb_xml = sck.render_labwc_keyboard_xml(default_sc)
+openbox_kb_xml = sck.render_openbox_keyboard_xml(default_sc)
+ET.fromstring(f"<root>{labwc_kb_xml}</root>")
+ET.fromstring(f"<root>{openbox_kb_xml}</root>")
+# Test conflict rejection without touching real user config
+if (not conflicts
+    and len(default_sc) >= 24
+    and sck.format_key_display("W-C-Left") == "Win+Ctrl+Left"
+    and scfg.resolve_theme({"theme": "auto"}) in ("light", "dark")
+    and "busy" in sb.explain_install_error("Could not get lock /var/lib/dpkg/lock-frontend")[0].lower()
+    and "network" in sb.explain_install_error("Temporary failure resolving deb.debian.org")[0].lower()
+    and "dependencies" in sb.explain_install_error("unmet dependencies found")[0].lower()):
+    print(f"[PASS] Shortcut Manager ({len(default_sc)} Win11/macOS bindings, 0 conflicts, valid labwc/openbox XML), Auto theme & Store error remediation verified")
+else:
+    ERRORS.append(f"Shortcut/Theme/Error checks failed: conflicts={conflicts}, len={len(default_sc)}")
 
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")

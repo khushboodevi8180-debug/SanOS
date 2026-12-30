@@ -20,13 +20,19 @@
   </theme>
   <keyboard>
     <default/>
-    <!-- Multitasking & Window Snapping (Windows 11 + macOS-inspired) -->
+    <!-- Windows 11 + macOS Multitasking & Window Snapping -->
+    <keybind key="W-d"><action name="Execute" command="sanos-workspacectl show-desktop"/></keybind>
+    <keybind key="W-e"><action name="Execute" command="sanos-files"/></keybind>
+    <keybind key="W-i"><action name="Execute" command="sanos-settings"/></keybind>
+    <keybind key="W-l"><action name="Execute" command="sanos-lock"/></keybind>
+    <keybind key="W-r"><action name="Execute" command="sanos-run"/></keybind>
+    <keybind key="W-s"><action name="Execute" command="sanos-shell-cmd search"/></keybind>
+    <keybind key="W-Tab"><action name="Execute" command="sanos-mission-control"/></keybind>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
     <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>
     <keybind key="A-F4"><action name="Close"/></keybind>
     <keybind key="A-F9"><action name="Iconify"/></keybind>
     <keybind key="A-F10"><action name="ToggleMaximize"/></keybind>
-    <keybind key="W-Tab"><action name="Execute" command="sanos-mission-control"/></keybind>
     <keybind key="W-Left"><action name="SnapToEdge" direction="left"/></keybind>
     <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
     <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
@@ -34,18 +40,20 @@
     <!-- Virtual Desktops -->
     <keybind key="W-C-Left"><action name="GoToDesktop" to="left"/></keybind>
     <keybind key="W-C-Right"><action name="GoToDesktop" to="right"/></keybind>
+    <keybind key="W-C-d"><action name="Execute" command="sanos-workspacectl add"/></keybind>
+    <keybind key="W-C-F4"><action name="Execute" command="sanos-workspacectl remove"/></keybind>
     <keybind key="W-1"><action name="GoToDesktop" to="1"/></keybind>
     <keybind key="W-2"><action name="GoToDesktop" to="2"/></keybind>
     <keybind key="W-3"><action name="GoToDesktop" to="3"/></keybind>
     <keybind key="W-4"><action name="GoToDesktop" to="4"/></keybind>
-    <!-- SanOS Shortcuts -->
-    <keybind key="W-e"><action name="Execute" command="sanos-files"/></keybind>
-    <keybind key="W-i"><action name="Execute" command="sanos-settings"/></keybind>
+    <!-- Productivity & Screenshots -->
     <keybind key="W-v"><action name="Execute" command="sanos-clipboard"/></keybind>
     <keybind key="W-w"><action name="Execute" command="sanos-widgets"/></keybind>
-    <keybind key="W-l"><action name="Execute" command="sanos-lock"/></keybind>
-    <keybind key="W-Return"><action name="Execute" command="xfce4-terminal"/></keybind>
+    <keybind key="W-S-s"><action name="Execute" command="sanos-screenshot --region"/></keybind>
+    <keybind key="W-Print"><action name="Execute" command="sanos-screenshot --full"/></keybind>
     <keybind key="Print"><action name="Execute" command="sanos-screenshot"/></keybind>
+    <keybind key="W-a"><action name="Execute" command="sanos-store"/></keybind>
+    <keybind key="W-Return"><action name="Execute" command="xfce4-terminal"/></keybind>
   </keyboard>
   <mouse>
     <default/>

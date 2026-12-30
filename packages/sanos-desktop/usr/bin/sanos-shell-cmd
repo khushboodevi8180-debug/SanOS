@@ -1,0 +1,13 @@
+#!/bin/sh
+# Fast IPC helper to trigger sanos-shell popups (search, start, show-desktop, quick, notif)
+STATE_DIR="${HOME}/.local/state/sanos"
+mkdir -p "$STATE_DIR"
+CMD="${1:-start}"
+printf '%s\n' "$CMD" > "${STATE_DIR}/shell.cmd"
+if [ -f "${STATE_DIR}/shell.pid" ]; then
+    PID="$(cat "${STATE_DIR}/shell.pid" 2>/dev/null)"
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+        kill -USR2 "$PID" 2>/dev/null && exit 0
+    fi
+fi
+exit 0

@@ -13,7 +13,7 @@ NOTIF_HISTORY_FILE = CONFIG_DIR / "notifications.json"
 STATE_DIR = Path.home() / ".local" / "state" / "sanos"
 
 DEFAULTS = {
-    "theme": "dark",  # "dark" | "light"
+    "theme": "dark",  # "dark" | "light" | "auto"
     "accent": "#3b82f6",
     "wallpaper": "/usr/share/backgrounds/sanos/sanos-dark.png",
     "performance_mode": "balanced",  # "power-saver" | "balanced" | "performance"
@@ -24,13 +24,17 @@ DEFAULTS = {
     "macos_animations": True,
     "dock_magnification": True,
     "transparency": True,
+    "top_panel": True,
     "taskbar_height": 48,
     "taskbar_align": "center",  # "center" | "left"
     "clock_24h": False,
     "show_desktop_icons": True,
     "sounds_enabled": True,
     "font_scale": 1.0,
+    "display_scale": 1.0,
     "high_contrast": False,
+    "favorite_apps": [],
+    "recent_apps": [],
     "pinned_apps": [
         "sanos-files.desktop",
         "firefox-esr.desktop",
@@ -43,6 +47,18 @@ DEFAULTS = {
     ],
     "lock_timeout_min": 10,
 }
+
+
+def resolve_theme(cfg: dict | None = None) -> str:
+    """Resolve 'dark' | 'light' | 'auto' to active theme ('dark' or 'light')."""
+    if cfg is None:
+        cfg = load_config()
+    t = str(cfg.get("theme", "dark")).lower()
+    if t == "auto":
+        import datetime
+        hour = datetime.datetime.now().hour
+        return "light" if 7 <= hour < 19 else "dark"
+    return "light" if t == "light" else "dark"
 
 WALLPAPERS = [
     ("SanOS Dark Bloom", "/usr/share/backgrounds/sanos/sanos-dark.png"),
@@ -83,9 +99,10 @@ def save_config(cfg: dict) -> None:
 
 
 def sync_gtk_settings(cfg: dict) -> None:
-    theme_name = "SanOS-Dark" if cfg.get("theme", "dark") == "dark" else "SanOS-Light"
-    icon_name = "Papirus-Dark" if cfg.get("theme", "dark") == "dark" else "Papirus-Light"
-    prefer_dark = 1 if cfg.get("theme", "dark") == "dark" else 0
+    eff_theme = resolve_theme(cfg)
+    theme_name = "SanOS-Dark" if eff_theme == "dark" else "SanOS-Light"
+    icon_name = "Papirus-Dark" if eff_theme == "dark" else "Papirus-Light"
+    prefer_dark = 1 if eff_theme == "dark" else 0
     anim = 1 if (
         cfg.get("animations", True)
         and not cfg.get("reduced_effects", False)
@@ -124,7 +141,7 @@ def apply_gtk_theme(cfg: dict | None = None):
 
     if cfg is None:
         cfg = load_config()
-    theme = cfg.get("theme", "dark")
+    theme = resolve_theme(cfg)
     accent = cfg.get("accent", "#3b82f6")
     theme_dir = "SanOS-Dark" if theme == "dark" else "SanOS-Light"
     css_path = Path(f"/usr/share/themes/{theme_dir}/gtk-3.0/gtk.css")

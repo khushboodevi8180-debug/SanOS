@@ -133,9 +133,40 @@ class FileTab(Gtk.Box):
 
         sc = Gtk.ScrolledWindow()
         sc.add(self.tree)
-        self.pack_start(sc, True, True, 0)
+
+        # Grid View (Gtk.IconView sharing the same ListStore)
+        self.icon_view = Gtk.IconView(model=self.store)
+        self.icon_view.set_text_column(1)
+        self.icon_view.set_pixbuf_column(-1)
+        cr_gicon = Gtk.CellRendererPixbuf()
+        cr_gicon.set_property("stock-size", Gtk.IconSize.DIALOG)
+        self.icon_view.pack_start(cr_gicon, False)
+        self.icon_view.add_attribute(cr_gicon, "icon-name", 0)
+        self.icon_view.set_item_width(104)
+        self.icon_view.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
+        self.icon_view.connect("item-activated", lambda iv, path: self._on_row_activated(iv, path, None))
+        self.icon_view.connect("button-press-event", self._on_button_press)
+        self.icon_view.connect("selection-changed", lambda *_: self.app.update_preview(self.selected_paths()))
+        sc_grid = Gtk.ScrolledWindow()
+        sc_grid.add(self.icon_view)
+
+        self.view_stack = Gtk.Stack()
+        self.view_stack.add_named(sc, "list")
+        self.view_stack.add_named(sc_grid, "grid")
+        self.view_mode = "list"
+        self.pack_start(self.view_stack, True, True, 0)
 
         self.refresh()
+
+    def set_view_mode(self, mode: str):
+        self.view_mode = "grid" if mode == "grid" else "list"
+        self.view_stack.set_visible_child_name(self.view_mode)
+
+    def select_all_items(self):
+        if self.view_mode == "grid":
+            self.icon_view.select_all()
+        else:
+            self.tree.get_selection().select_all()
 
     def navigate(self, path: Path, push_history: bool = True):
         if not path.exists() or not path.is_dir():
@@ -206,6 +237,8 @@ class FileTab(Gtk.Box):
         self.app.set_status(f"{len(entries)} items · {self.current_path}")
 
     def selected_paths(self) -> list[Path]:
+        if getattr(self, "view_mode", "list") == "grid":
+            return [Path(self.store[p][5]) for p in self.icon_view.get_selected_items()]
         model, rows = self.tree.get_selection().get_selected_rows()
         return [Path(model[r][5]) for r in rows]
 
@@ -289,6 +322,10 @@ class SanOSFilesWindow(Gtk.Window):
 
         self.clipboard_paths: list[Path] = []
         self.clipboard_cut = False
+        self.undo_stack: list[tuple[str, Path, Path]] = []  # ("rename"|"move", old, new)
+        self.redo_stack: list[tuple[str, Path, Path]] = []
+        self.split_tab: FileTab | None = None
+        self.grid_mode = False
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add(root)
@@ -297,11 +334,11 @@ class SanOSFilesWindow(Gtk.Window):
         tb = Gtk.Box(spacing=6)
         tb.set_border_width(8)
         for icon, tip, cb in [
-            ("go-previous-symbolic", "Back", lambda: self.cur_tab().go_back()),
-            ("go-next-symbolic", "Forward", lambda: self.cur_tab().go_forward()),
+            ("go-previous-symbolic", "Back (Alt+Left)", lambda: self.cur_tab().go_back()),
+            ("go-next-symbolic", "Forward (Alt+Right)", lambda: self.cur_tab().go_forward()),
             ("go-up-symbolic", "Up", lambda: self.cur_tab().go_up()),
-            ("view-refresh-symbolic", "Refresh", lambda: self.cur_tab().refresh()),
-            ("tab-new-symbolic", "New Tab", lambda: self.add_tab(self.cur_tab().current_path)),
+            ("view-refresh-symbolic", "Refresh (F5)", lambda: self.cur_tab().refresh()),
+            ("tab-new-symbolic", "New Tab (Ctrl+T)", lambda: self.add_tab(self.cur_tab().current_path)),
         ]:
             b = Gtk.Button()
             b.set_tooltip_text(tip)
@@ -315,19 +352,40 @@ class SanOSFilesWindow(Gtk.Window):
         tb.pack_start(self.path_entry, True, True, 4)
 
         self.search_entry = Gtk.SearchEntry()
-        self.search_entry.set_placeholder_text("Search folder...")
+        self.search_entry.set_placeholder_text("Search (Ctrl+F)...")
         self.search_entry.set_width_chars(18)
         self.search_entry.connect("search-changed", self._on_search)
         tb.pack_start(self.search_entry, False, False, 0)
+
+        view_btn = Gtk.ToggleButton(label="Grid")
+        view_btn.set_tooltip_text("Toggle Grid / List view")
+        view_btn.connect("toggled", self._on_toggle_view_mode)
+        tb.pack_start(view_btn, False, False, 0)
+
+        split_btn = Gtk.ToggleButton(label="Split")
+        split_btn.set_tooltip_text("Toggle side-by-side split view")
+        split_btn.connect("toggled", self._on_toggle_split)
+        tb.pack_start(split_btn, False, False, 0)
 
         hid_btn = Gtk.ToggleButton(label="Hidden")
         hid_btn.set_tooltip_text("Show hidden files (Ctrl+H)")
         hid_btn.connect("toggled", self._on_toggle_hidden)
         tb.pack_start(hid_btn, False, False, 0)
         root.pack_start(tb, False, False, 0)
+
+        # Clickable Breadcrumb Navigation Bar
+        bc_scroll = Gtk.ScrolledWindow()
+        bc_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.breadcrumb_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self.breadcrumb_box.set_margin_start(10)
+        self.breadcrumb_box.set_margin_end(10)
+        self.breadcrumb_box.set_margin_top(2)
+        self.breadcrumb_box.set_margin_bottom(4)
+        bc_scroll.add(self.breadcrumb_box)
+        root.pack_start(bc_scroll, False, False, 0)
         root.pack_start(Gtk.Separator(), False, False, 0)
 
-        # Main 3-pane layout: Sidebar | Tabbed File List | Preview Pane
+        # Main 3-pane layout: Sidebar | Tabbed/Split File Area | Preview Pane
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         root.pack_start(paned, True, True, 0)
 
@@ -341,14 +399,16 @@ class SanOSFilesWindow(Gtk.Window):
         side_scroll.add(self.sidebar)
         paned.pack1(side_scroll, False, False)
 
-        # Right side: Notebook + Preview
+        # Right side: Center (Notebook + optional Split Pane) | Preview
         right_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         paned.pack2(right_paned, True, True)
 
+        self.center_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.notebook = Gtk.Notebook()
         self.notebook.set_scrollable(True)
         self.notebook.connect("switch-page", lambda nb, page, idx: self.sync_tab_header(page))
-        right_paned.pack1(self.notebook, True, True)
+        self.center_paned.pack1(self.notebook, True, True)
+        right_paned.pack1(self.center_paned, True, True)
 
         # Preview Pane
         prev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -467,6 +527,74 @@ class SanOSFilesWindow(Gtk.Window):
         self.path_entry.set_text(str(tab.current_path))
         tab.tab_label.set_text(tab.current_path.name or "/")
         self.set_title(f"{tab.current_path.name or '/'} — SanOS Files")
+        # Rebuild clickable breadcrumb trail
+        for ch in self.breadcrumb_box.get_children():
+            self.breadcrumb_box.remove(ch)
+        parts = tab.current_path.parts
+        acc = Path("/")
+        for i, part in enumerate(parts):
+            acc = Path("/") if i == 0 else (acc / part)
+            label = "/" if (i == 0 and part == "/") else part
+            bb = Gtk.Button(label=label)
+            bb.get_style_context().add_class("flat")
+            bb.connect("clicked", lambda *_, p=acc: self.cur_tab().navigate(p))
+            self.breadcrumb_box.pack_start(bb, False, False, 0)
+            if i < len(parts) - 1:
+                sep = Gtk.Label(label=">")
+                sep.set_opacity(0.45)
+                self.breadcrumb_box.pack_start(sep, False, False, 0)
+        self.breadcrumb_box.show_all()
+
+    def _on_toggle_view_mode(self, btn):
+        self.grid_mode = btn.get_active()
+        mode = "grid" if self.grid_mode else "list"
+        for i in range(self.notebook.get_n_pages()):
+            page = self.notebook.get_nth_page(i)
+            if isinstance(page, FileTab):
+                page.set_view_mode(mode)
+        if self.split_tab is not None:
+            self.split_tab.set_view_mode(mode)
+
+    def _on_toggle_split(self, btn):
+        if btn.get_active():
+            if self.split_tab is None:
+                self.split_tab = FileTab(self, self.cur_tab().current_path)
+                self.split_tab.set_view_mode("grid" if self.grid_mode else "list")
+                self.center_paned.pack2(self.split_tab, True, True)
+                self.center_paned.show_all()
+        else:
+            if self.split_tab is not None:
+                self.center_paned.remove(self.split_tab)
+                self.split_tab.destroy()
+                self.split_tab = None
+
+    def _undo(self):
+        if not self.undo_stack:
+            self.set_status("Nothing to undo.")
+            return
+        op, old_p, new_p = self.undo_stack.pop()
+        try:
+            if new_p.exists() and not old_p.exists():
+                shutil.move(str(new_p), str(old_p))
+                self.redo_stack.append((op, old_p, new_p))
+                self.cur_tab().refresh()
+                self.set_status(f"Undid {op}: restored {old_p.name}")
+        except Exception as exc:
+            self.notify_error(f"Undo failed: {exc}")
+
+    def _redo(self):
+        if not self.redo_stack:
+            self.set_status("Nothing to redo.")
+            return
+        op, old_p, new_p = self.redo_stack.pop()
+        try:
+            if old_p.exists() and not new_p.exists():
+                shutil.move(str(old_p), str(new_p))
+                self.undo_stack.append((op, old_p, new_p))
+                self.cur_tab().refresh()
+                self.set_status(f"Redid {op}: {new_p.name}")
+        except Exception as exc:
+            self.notify_error(f"Redo failed: {exc}")
 
     def set_status(self, text: str):
         self.status_lbl.set_text(text)
@@ -496,20 +624,69 @@ class SanOSFilesWindow(Gtk.Window):
         tab.refresh()
 
     def _on_key(self, win, event):
-        ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
-        if ctrl and event.keyval == Gdk.KEY_t:
-            self.add_tab(self.cur_tab().current_path)
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        kv = event.keyval
+        tab = self.cur_tab()
+        sel = tab.selected_paths()
+
+        focus_w = self.get_focus()
+        in_entry = isinstance(focus_w, Gtk.Entry)
+
+        if ctrl and shift and kv in (Gdk.KEY_N, Gdk.KEY_n):
+            self._action_new_item(tab, is_dir=True)
             return True
-        if ctrl and event.keyval == Gdk.KEY_h:
-            tab = self.cur_tab()
+        if ctrl and kv in (Gdk.KEY_t, Gdk.KEY_T):
+            self.add_tab(tab.current_path)
+            return True
+        if ctrl and kv in (Gdk.KEY_w, Gdk.KEY_W):
+            self.close_tab(tab)
+            return True
+        if ctrl and kv in (Gdk.KEY_f, Gdk.KEY_F):
+            self.search_entry.grab_focus()
+            return True
+        if ctrl and kv in (Gdk.KEY_h, Gdk.KEY_H):
             tab.show_hidden = not tab.show_hidden
             tab.refresh()
             return True
-        if event.keyval == Gdk.KEY_F5:
-            self.cur_tab().refresh()
+        if alt and kv == Gdk.KEY_Left:
+            tab.go_back()
             return True
-        if event.keyval == Gdk.KEY_Delete:
-            self._action_delete(self.cur_tab())
+        if alt and kv == Gdk.KEY_Right:
+            tab.go_forward()
+            return True
+        if alt and kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and sel:
+            self._action_properties(tab, sel[0])
+            return True
+        if kv == Gdk.KEY_F5:
+            tab.refresh()
+            return True
+        if in_entry:
+            return False
+        if ctrl and kv in (Gdk.KEY_c, Gdk.KEY_C) and sel:
+            self._clip(sel, cut=False)
+            return True
+        if ctrl and kv in (Gdk.KEY_x, Gdk.KEY_X) and sel:
+            self._clip(sel, cut=True)
+            return True
+        if ctrl and kv in (Gdk.KEY_v, Gdk.KEY_V):
+            self._action_paste(tab)
+            return True
+        if ctrl and kv in (Gdk.KEY_z, Gdk.KEY_Z):
+            self._undo()
+            return True
+        if ctrl and kv in (Gdk.KEY_y, Gdk.KEY_Y):
+            self._redo()
+            return True
+        if ctrl and kv in (Gdk.KEY_a, Gdk.KEY_A):
+            tab.select_all_items()
+            return True
+        if kv == Gdk.KEY_F2 and sel:
+            self._action_rename(tab, sel[0])
+            return True
+        if kv == Gdk.KEY_Delete:
+            self._action_delete(tab, permanent=shift)
             return True
         return False
 
@@ -665,21 +842,30 @@ class SanOSFilesWindow(Gtk.Window):
         if not new_name or new_name == p.name:
             return
         try:
-            p.rename(p.parent / new_name)
+            dst = p.parent / new_name
+            p.rename(dst)
+            self.undo_stack.append(("rename", p, dst))
+            self.redo_stack.clear()
             tab.refresh()
+            self.set_status(f"Renamed to {new_name} (Ctrl+Z to undo)")
         except Exception as exc:
             self.notify_error(str(exc))
 
-    def _action_delete(self, tab: FileTab):
+    def _action_delete(self, tab: FileTab, permanent: bool = False):
         sel = tab.selected_paths()
         if not sel:
             return
+        msg = (
+            f"Permanently delete {len(sel)} item(s)? This cannot be undone."
+            if permanent
+            else f"Move {len(sel)} item(s) to Trash?"
+        )
         dlg = Gtk.MessageDialog(
             transient_for=self,
             modal=True,
             message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.YES_NO,
-            text=f"Move {len(sel)} item(s) to Trash?",
+            text=msg,
         )
         resp = dlg.run()
         dlg.destroy()
@@ -687,10 +873,15 @@ class SanOSFilesWindow(Gtk.Window):
             return
         for p in sel:
             try:
-                gf = Gio.File.new_for_path(str(p))
-                gf.trash(None)
+                if permanent:
+                    if p.is_dir():
+                        shutil.rmtree(p, ignore_errors=False)
+                    else:
+                        p.unlink()
+                else:
+                    gf = Gio.File.new_for_path(str(p))
+                    gf.trash(None)
             except Exception:
-                # Fallback to permanent confirm delete if trash unavailable
                 if p.is_dir():
                     shutil.rmtree(p, ignore_errors=False)
                 else:

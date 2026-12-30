@@ -142,6 +142,14 @@ scale slider {
 
 .sanos-taskbar.opaque { background-color: #f3f3f3; }
 
+.sanos-topbar {
+    background-color: rgba(246, 246, 248, 0.80);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+    font-size: 12px;
+}
+
+.sanos-topbar.opaque { background-color: #f6f6f8; }
+
 .sanos-start-panel {
     background-color: rgba(249, 249, 249, 0.96);
     border: 1px solid rgba(0, 0, 0, 0.10);
