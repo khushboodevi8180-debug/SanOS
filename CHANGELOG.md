@@ -1,0 +1,129 @@
+# Changelog
+
+All notable changes to **SanOS** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags correspond to automated GitHub Actions builds publishing `SanOS-1.0-amd64.iso`, `SanOS-Setup.exe`, and `SHA256SUMS`.
+
+## [1.7.0] - 2026-12-30
+
+### Added
+- **Original 8-Variant SanOS Logo Suite (`sanos-branding 1.2.0`)**: Minimal geometric glass-and-light `"S"` prism emblem exported as SVG and multi-resolution PNGs (`primary`, `symbol`, `mono`, `light`, `dark`, `app`, `splash`, `installer` — 34 files), synced across hicolor icons, GRUB, Plymouth, Settings About, and the Installer.
+- **Upgraded Plymouth Boot & Shutdown Animations**: Fade-in, light sweep sheen, geometric loading dots, restrained shutdown/reboot fade, and `Plymouth.SetQuitFunction`.
+- **Animation Customization Controls**: Added `animation_speed` (`0.5x–1.5x`), `blur_intensity` (`0–10`), and Boot/Shutdown animation toggles in `sanos-settings`, `sanos_config.py`, and `sanos_anim.py`.
+- **Method A — USB-Free Windows Staging (`SanOS-Setup.exe 2.0.0`)**: Added `prepare_usbfree_staging` (`RECOVERY.txt`, `stage-boot-entry.ps1`, `staging-manifest.json`), BitLocker/Secure Boot/firmware warnings, `STAGE`/`CLEANUP` confirmation guards, and `cleanup_usbfree_staging`.
+- **Method B — Post-Write USB Readback Verification (`SanOS-Setup.exe 2.0.0`)**: Added `verify_written_device` SHA-256 readback check after USB image writes (`5/5` Rust unit tests, `381 KB` PE32+ binary).
+- **Method C — Existing Linux Migration Launcher (`sanos-linux-migrate`)**: Graphical GTK3 launcher inspecting UEFI/BIOS, Secure Boot, `lsblk`, `/dev/disk/by-id/`, `os-prober`, bootloader tools, local ISO SHA-256 verification, and read-only GRUB loopback entry preview.
+- **Upgraded Liquid-Glass Installer (`sanos-installer 2.0.0`, `sanos-install-backend`)**:
+  - Welcome accessibility toggles (High Contrast, Larger Text, Reduce Motion) and **Try SanOS** option.
+  - **Dual Boot** (preserves existing OS/Windows & EFI, configurable GRUB default OS & timeout), **Single Boot** (stable `/dev/disk/by-id/` display, typed `ERASE` confirmation), and **Manual Partitioning** (optional `/home`, `ZRAM`/`swapfile`, `ext4`/`btrfs`/`xfs`).
+  - Optional LUKS2 check/guard, auto-login option, persistent `/var/log/sanos-install.log`, post-install bootloader verification, temp config JSON cleanup, and `--repair-bootloader` recovery mode.
+- **Stage 6 — Intelligent Update Center (`sanos_update_backend.py`, `sanos-centres 1.3.0`)**:
+  - Non-root liquid-glass dashboard (version/build/kernel, last check, free disk, GPG keyring audit).
+  - Categorized **System / Security / Application** updates (APT + Flatpak + honest AppImage/Android/Windows update-source notes), download size estimator, resumable downloads (`Pause Download`), `Update All`, `Security Only`, `Restart Now`/`Later`.
+  - Configurable check schedules (`daily`/`weekly`/`manual`, never auto-reboots), honest pre-update `package-state-only` recovery points (never claims a full snapshot without `timeshift`), `/var/log/dpkg.log` history, error remediation, notifications, and sanitized diagnostic export.
+- **Stage 6 — Advanced Clipboard Manager (`sanos-clipboard`, `Win+V`)**: Local-only (`0600`) storage, text + PNG image history, live search, pin/unpin, individual delete, configurable history limit, and privacy-sensitive app exclusions.
+- **Stage 6 — Notification & Focus Center (`sanos_focus.py`, `sanos-shell`)**: Do Not Disturb, Focus Timer (`25m`/`45m`/`60m`), Quiet Hours (midnight-wrap aware), grouped notifications by app with per-app mute, Clear All, Calendar, and Settings shortcut.
+- **Stage 6 — Accessibility Center (`sanos-settings 1.3.0`)**: High contrast, text size (`100%–150%`), cursor size (`24–48 px`), keyboard navigation, reduced motion, visual notification alerts, and native launchers for `orca`, `onboard`, and `kmag`/`xmag`.
+- **Stage 6 — Network & Device Center (`sanos-settings 1.3.0`)**: Wi-Fi scan (zero plaintext saved passwords), VPN profiles, Mobile Hotspot launcher, connectivity diagnostics & history, CUPS printers, SANE scanners, external storage (`lsblk`), and mDNS nearby device discovery (`avahi-browse`).
+- **Stage 6 — Advanced File Utilities (`sanos-files 1.3.0`, `sanos-files-rs 1.3.0`, `sanos_file_utils.py`)**:
+  - Pure-Rust CLI commands: `du-tree`, `large`, `recent`, `dupes`, `compare`, `batch-rename` (dry-run preview + collision guard), and `secure-delete` (3-pass overwrite, explicit `ERASE` guard, SSD/CoW warning).
+  - Safe ZIP/TAR/7z archive creation and extraction with Zip Slip & Tar Slip traversal blocking, plus SHA-256/SHA-512/MD5 checksums.
+  - Wired into `sanos-files` **Tools** menu with asynchronous dialogs.
+- **Stage 6 — SanOS Health Assistant (`sanos-health`, `sanos_health.py`)**: 10-area diagnostic scan (startup, memory, CPU load, storage/SMART, missing drivers, failed systemd services, network, `dpkg` health, pending security updates, battery) separating verified **Detected Problems** from **Advisory Recommendations**, with JSON report export.
+
+### Changed
+- Bumped package versions: `sanos-branding 1.2.0`, `sanos-desktop 1.3.0`, `sanos-files 1.3.0`, `sanos-settings 1.3.0`, `sanos-centres 1.3.0`, `sanos-installer 2.0.0`, `sanos-setup 2.0.0`, `sanos-files-rs 1.3.0`.
+- Updated GRUB live boot entries to `SanOS 1.7` and refreshed `README.md`, `docs/TESTING_REPORT.md`, and `docs/KNOWN_LIMITATIONS.md`.
+
+### Verified
+- `cargo test`: `SanOS-Setup` `5/5`, `sanos-files-rs` `4/4`.
+- `python3 scripts/test-apps.py`: all checks passed (zero emojis enforced).
+- `bash scripts/test-security.sh`: `6/6` passed.
+- Debian 13 chroot FOSS audit: `0 non-free/contrib` packages.
+- GitHub Actions release build `v1.7.0` (run `52728663048`): **success**.
+
+---
+
+## [1.6.0] - 2026-12-30
+
+### Added
+- Translucent macOS-inspired top panel (toggleable) and dock right-click pin/unpin/rearrange/shortcut menus.
+- Redesigned Start Menu with Recently Installed, Favourites, and Desktop Shortcuts sections plus subtle platform tooltips.
+- `SIGUSR2` IPC (`sanos-shell-cmd`), `Win+R` Run dialog (`sanos-run`), and virtual desktop controller (`sanos-workspacectl` for `Win+D`, `Win+Ctrl+D/F4`).
+- Editable **Keyboard Shortcut Manager** (`sanos_shortcuts.py`) with 25 conflict-checked Windows 11/macOS bindings and live `labwc`/`openbox` XML generation.
+- Automatic day/night theme mode alongside Light and Dark themes.
+- `sanos-files` Split View, Grid/List toggle, clickable Breadcrumb bar, Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), and full Windows 11 keyboard shortcuts.
+- Plain-language App Store error remediation (`explain_install_error`).
+
+### Verified
+- GitHub Actions release build `v1.6.0` (run `52663398230`): **success**.
+
+---
+
+## [1.5.0] - 2026-12-30
+
+### Added
+- Universal Windows application & gaming compatibility (`sanos_win_compat.py`, `sanos-win-installer`, `sanos-win-launch`).
+- Real PE32/PE32+/MSI header & Authenticode inspector, isolated 32-bit/64-bit Wine prefix manager with safe delete and save-data backup.
+- Proton/DXVK/VKD3D-Proton launch builder (non-root guard) and honest anti-cheat/DRM compatibility advisories.
+- `.exe`/`.msi` MIME associations, Start Menu launcher integration, **Windows Apps** section in Settings, upgraded **Gaming Centre**, and 3 Fluent icons (`sanos-wine`, `sanos-exe`, `sanos-proton`).
+
+### Verified
+- GitHub Actions release build `v1.5.0` (run `52661550080`): **success**.
+
+---
+
+## [1.4.0] - 2026-12-30
+
+### Added
+- Unified **SanOS App Store 2.0** (`sanos-store 2.0.0`, `sanos_store_backend.py`) integrating Debian APT, `Flatpak 1.16.6`/Flathub, AppImage, local `.deb`, F-Droid offline FOSS catalog, and honest Google Play/GMS diagnostics.
+- Disk metadata cache, cross-platform deduplication, real progress parsing, subprocess cancellation, and `fuse3`.
+- 4 Fluent SVG icons (`sanos-deb`, `sanos-flatpak`, `sanos-appimage`, `sanos-google-diag`).
+
+### Verified
+- GitHub Actions release build `v1.4.0` (run `52659095633`): **success**.
+
+---
+
+## [1.3.0] - 2026-12-29
+
+### Added
+- Native **APK Installer** (`sanos-apk-installer`, pure-Python AXML parser `sanos_apk_parser.py`, `sanos-android-launch`, `.apk` MIME association) integrated with optional Waydroid runtime.
+- **macOS-Inspired Animation Engine** (`sanos_anim.py`, `sanos-animctl`, `picom` profiles, `sanos-mission-control` for `Win+Tab`) with GPU detection, low-end auto-scaling, and Reduce Motion toggle.
+
+### Verified
+- GitHub Actions release build `v1.3.0` (run `52504267659`): **success**.
+
+---
+
+## [1.2.0] - 2026-12-23
+
+### Added
+- Commercial Fluent/Mica visual redesign across shell, File Manager, Settings, and system apps.
+- Original 24-icon SVG vector icon system and sculpted light/dark/aurora/minimal wallpapers.
+- Automated zero-emoji enforcement gate in `scripts/test-apps.py`.
+
+### Verified
+- GitHub Actions release build `v1.2.0` (run `51384524372`): **success**.
+
+---
+
+## [1.1.0] - 2026-12-22
+
+### Added
+- Initial complete 100% Free & Open-Source **SanOS (Aurora)** Debian 13 Stable (`trixie`, `x86_64`) distribution.
+- Hybrid BIOS + UEFI bootable ISO (`output/SanOS-1.0-amd64.iso`), 8 `.deb` packages, Rust `sanos-files-rs` engine, and native Windows `SanOS-Setup.exe` cross-compiled via Rust.
+- Centralized 16-section Settings, System Centres (Update, Recovery, Backup, Driver, Privacy, Android, Gaming), and graphical Live-to-Disk installer (`sanos-installer`).
+- macOS-inspired dock magnification & launch animations, GitHub Actions ISO release workflow, and interactive HTML live preview.
+
+### Verified
+- QEMU BIOS GRUB boot screenshot verified (`build/work/qemu-bios-grub.png`).
+- GitHub Actions release build `v1.1.0` (run `51037067895`): **success**.
+
+[1.7.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.6.0...v1.7.0
+[1.6.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/khushboodevi8180-debug/SanOS/releases/tag/v1.1.0

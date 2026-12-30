@@ -15,6 +15,7 @@
 | FOSS Licence Audit | `docs/LICENSES.md`, `LICENSE` (MIT) | 100% DFSG `main`, zero non-free/contrib packages |
 | Hardware Compatibility & Limitations | `docs/HARDWARE_COMPATIBILITY.md`, `docs/KNOWN_LIMITATIONS.md` | Complete |
 | Testing Report | `docs/TESTING_REPORT.md` | Complete |
+| Changelog | [`CHANGELOG.md`](CHANGELOG.md) | `v1.1.0` – `v1.7.0` |
 | User & Build Guide | `docs/USER_GUIDE.md` | Complete |
 
 ## Key Features
