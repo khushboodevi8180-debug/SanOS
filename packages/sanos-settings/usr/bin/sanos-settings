@@ -98,6 +98,7 @@ SECTIONS = [
     ("bluetooth", "Bluetooth", "bluetooth-active-symbolic"),
     ("devices", "Devices", "input-mouse-symbolic"),
     ("applications", "Applications", "applications-system-symbolic"),
+    ("windows", "Windows Apps", "sanos-wine"),
     ("accounts", "Accounts", "system-users-symbolic"),
     ("security", "Privacy & Security", "security-high-symbolic"),
     ("storage", "Storage", "drive-harddisk-symbolic"),
@@ -565,7 +566,150 @@ class SanOSSettingsWindow(Gtk.Window):
         b.pack_start(sc, False, False, 0)
         box.pack_start(f, False, False, 0)
 
-    # 16. About SanOS
+    # 16b. Windows Applications & Isolated Wine Prefix Management
+    def _page_windows(self, box):
+        try:
+            from sanos_win_compat import (
+                GRAPHICS_BACKENDS,
+                WINETRICKS_COMMON,
+                WIN_VERSIONS,
+                PrefixManager,
+                WinAppRegistry,
+                detect_win_runtime,
+            )
+        except Exception as exc:
+            f, b = card("Windows Applications (Wine / Proton)", f"Compatibility module unavailable: {exc}")
+            box.pack_start(f, False, False, 0)
+            return
+
+        rt = detect_win_runtime()
+        pm = PrefixManager()
+        reg = WinAppRegistry()
+
+        f1, b1 = card(
+            "Windows Compatibility Stack",
+            "Wine, Proton, DXVK, and VKD3D-Proton are kept optional to minimize RAM and disk usage.",
+        )
+        diag = (
+            f"Wine: {rt['wine_version']}  |  Proton Builds: {len(rt['proton_builds'])}  |  "
+            f"Vulkan: {rt['vulkan_summary']}\n"
+            f"DXVK: {'Yes' if rt['dxvk_present'] else 'No'}  |  "
+            f"VKD3D-Proton: {'Yes' if rt['vkd3d_present'] else 'No'}  |  "
+            f"Winetricks: {'Yes' if rt['winetricks'] else 'No'}  |  "
+            f"Audio: {rt['audio']}  |  Gamepads: {len(rt['gamepads'])}"
+        )
+        dl = Gtk.Label(label=diag, xalign=0)
+        dl.set_line_wrap(True)
+        b1.pack_start(dl, False, False, 0)
+        brow = Gtk.Box(spacing=8)
+        b_inst = Gtk.Button(label="Install EXE / MSI...")
+        b_inst.get_style_context().add_class("suggested-action")
+        b_inst.connect("clicked", lambda *_: launch_app("sanos-win-installer"))
+        b_gm = Gtk.Button(label="Add Windows Game...")
+        b_gm.connect("clicked", lambda *_: launch_app("sanos-win-installer --game"))
+        b_gc = Gtk.Button(label="Gaming Centre")
+        b_gc.connect("clicked", lambda *_: launch_app("sanos-gaming-centre"))
+        for btn in (b_inst, b_gm, b_gc):
+            brow.pack_start(btn, False, False, 0)
+        b1.pack_start(brow, False, False, 0)
+        box.pack_start(f1, False, False, 0)
+
+        # Prefix Manager
+        f2, b2 = card("Isolated Wine Prefixes", "Each prefix separates Windows system files, registry, and user saves.")
+        prefixes = pm.list_prefixes()
+        if not prefixes:
+            b2.pack_start(Gtk.Label(label="No isolated Wine prefixes created yet.", xalign=0), False, False, 0)
+        for pfx in prefixes:
+            r = Gtk.Box(spacing=8)
+            lbl = Gtk.Label(
+                label=f"{pfx['name']}  [{pfx['arch']} | {pfx['win_ver']} | {pfx['graphics']}]\n{pfx['path']}",
+                xalign=0,
+            )
+            lbl.set_line_wrap(True)
+            r.pack_start(lbl, True, True, 0)
+            b_rep = Gtk.Button(label="Repair")
+            b_rep.set_sensitive(rt["wineboot"])
+            b_rep.connect("clicked", lambda *_, p=pfx["path"]: launch_app(f'WINEPREFIX="{p}" wineboot -u'))
+            b_cfg = Gtk.Button(label="winecfg")
+            b_cfg.set_sensitive(rt["wine_installed"])
+            b_cfg.connect("clicked", lambda *_, p=pfx["path"]: launch_app(f'WINEPREFIX="{p}" winecfg'))
+            b_del = Gtk.Button(label="Delete")
+            b_del.get_style_context().add_class("destructive-action")
+            def _del_pfx(_w, slug=pfx["slug"], name=pfx["name"]):
+                cdlg = Gtk.MessageDialog(
+                    transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                    buttons=Gtk.ButtonsType.YES_NO, text=f"Delete Wine prefix '{name}'?",
+                )
+                cdlg.format_secondary_text("User documents and game saves inside drive_c/users/ will be backed up first.")
+                if cdlg.run() == Gtk.ResponseType.YES:
+                    pm.delete(slug, confirm=True, preserve_user_data=True)
+                    self.show_page("windows")
+                cdlg.destroy()
+            b_del.connect("clicked", _del_pfx)
+            for btn in (b_rep, b_cfg, b_del):
+                btn.set_valign(Gtk.Align.CENTER)
+                r.pack_end(btn, False, False, 0)
+            b2.pack_start(r, False, False, 0)
+
+        new_row = Gtk.Box(spacing=8)
+        ne = Gtk.Entry()
+        ne.set_placeholder_text("New isolated prefix name...")
+        na = Gtk.ComboBoxText()
+        na.append("win64", "win64")
+        na.append("win32", "win32")
+        na.set_active_id("win64")
+        nv = Gtk.ComboBoxText()
+        for k, v in WIN_VERSIONS:
+            nv.append(k, v)
+        nv.set_active_id("win10")
+        ng = Gtk.ComboBoxText()
+        for k, _v in GRAPHICS_BACKENDS:
+            ng.append(k, k)
+        ng.set_active_id("wined3d")
+        nb_add = Gtk.Button(label="Create Prefix")
+        nb_add.get_style_context().add_class("suggested-action")
+        nb_add.connect("clicked", lambda *_: (
+            pm.create(ne.get_text().strip(), arch=na.get_active_id() or "win64",
+                      win_ver=nv.get_active_id() or "win10", graphics=ng.get_active_id() or "wined3d",
+                      init_with_wine=False) if ne.get_text().strip() else None,
+            self.show_page("windows"),
+        ))
+        new_row.pack_start(ne, True, True, 0)
+        new_row.pack_start(na, False, False, 0)
+        new_row.pack_start(nv, False, False, 0)
+        new_row.pack_start(ng, False, False, 0)
+        new_row.pack_start(nb_add, False, False, 0)
+        b2.pack_start(new_row, False, False, 0)
+
+        if rt["winetricks"] and prefixes:
+            wt_row = Gtk.Box(spacing=8)
+            wt_row.pack_start(Gtk.Label(label="Common dependency helper (winetricks):", xalign=0), False, False, 0)
+            for pkg_id, _lbl in WINETRICKS_COMMON[:3]:
+                wb = Gtk.Button(label=pkg_id)
+                wb.connect("clicked", lambda *_, p=pkg_id, pfx_p=prefixes[0]["path"]: launch_app(f'xfce4-terminal -e \'WINEPREFIX="{pfx_p}" winetricks {p}\''))
+                wt_row.pack_start(wb, False, False, 0)
+            b2.pack_start(wt_row, False, False, 0)
+        box.pack_start(f2, False, False, 0)
+
+        # Installed Windows Apps
+        f3, b3 = card("Installed Windows Applications & Games", "Removing a launcher never deletes your save files.")
+        apps = reg.list_apps()
+        if not apps:
+            b3.pack_start(Gtk.Label(label="No Windows applications registered yet.", xalign=0), False, False, 0)
+        for a in apps:
+            ar = Gtk.Box(spacing=8)
+            ar.pack_start(Gtk.Label(label=f"{a['name']}  [{a.get('runner', 'wine').title()} | prefix: {a.get('prefix_slug')}]", xalign=0), True, True, 0)
+            b_l = Gtk.Button(label="Launch")
+            b_l.connect("clicked", lambda *_, aid=a["id"]: launch_app(f"sanos-win-launch {aid}"))
+            b_u = Gtk.Button(label="Remove")
+            b_u.get_style_context().add_class("destructive-action")
+            b_u.connect("clicked", lambda *_, aid=a["id"]: (reg.remove(aid, preserve_user_data=True), self.show_page("windows")))
+            ar.pack_end(b_u, False, False, 0)
+            ar.pack_end(b_l, False, False, 0)
+            b3.pack_start(ar, False, False, 0)
+        box.pack_start(f3, False, False, 0)
+
+    # 17. About SanOS
     def _page_about(self, box):
         f, b = card("SanOS 1.0.0 — Aurora")
         logo = Path("/usr/share/icons/hicolor/256x256/apps/sanos-logo.png")

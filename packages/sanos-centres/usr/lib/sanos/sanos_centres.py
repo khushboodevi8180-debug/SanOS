@@ -340,18 +340,41 @@ class CentresWindow(Gtk.Window):
         b.pack_start(st, False, False, 0)
         box.pack_start(c, False, False, 0)
 
-    # 7. Optional FOSS Linux Gaming Centre
+    # 7. Linux & Windows (Proton / Wine / DXVK / VKD3D) Gaming Centre
     def _build_gaming(self, box):
-        c, b = card("Optional FOSS Linux Gaming Stack",
-                    "Uses 100% free technologies (Mesa Vulkan, GameMode, MangoHud, Gamescope, Wine, Lutris). Zero paid SDKs.")
+        c, b = card("Linux & Windows Gaming Stack (Wine / Proton / Vulkan)",
+                    "Uses free open-source technologies (Mesa Vulkan, DXVK, VKD3D-Proton, GameMode, MangoHud, Gamescope, Wine, Lutris).")
+        try:
+            from sanos_win_compat import detect_win_runtime
+            wrt = detect_win_runtime()
+            diag = (
+                f"Wine: {wrt['wine_version']}  |  Proton Builds: {len(wrt['proton_builds'])}  |  "
+                f"Vulkan: {wrt['vulkan_summary']}\n"
+                f"DXVK: {'Installed' if wrt['dxvk_present'] else 'Missing'}  |  "
+                f"VKD3D-Proton: {'Installed' if wrt['vkd3d_present'] else 'Missing'}  |  "
+                f"Audio: {wrt['audio']}  |  Gamepads: {len(wrt['gamepads'])}"
+            )
+            dl = Gtk.Label(label=diag, xalign=0)
+            dl.set_line_wrap(True)
+            dl.set_opacity(0.82)
+            b.pack_start(dl, False, False, 0)
+            if wrt["steam_installed"]:
+                sb = Gtk.Button(label="Open Steam")
+                sb.connect("clicked", lambda *_: launch_app("steam"))
+                b.pack_start(sb, False, False, 0)
+        except Exception:
+            pass
+
         tools = [
             ("gamemoded", "gamemode", "Feral GameMode (CPU/IO boost while gaming)"),
             ("mangohud", "mangohud", "MangoHud (FPS/CPU/GPU overlay)"),
             ("gamescope", "gamescope", "Gamescope (Wayland micro-compositor)"),
             ("wine", "wine", "Wine (Windows app/game compatibility)"),
+            ("winetricks", "winetricks", "Winetricks (Windows runtime libraries helper)"),
+            ("vulkaninfo", "vulkan-tools", "Vulkan Tools (GPU diagnostics)"),
             ("lutris", "lutris", "Lutris (Open-source game library manager)"),
         ]
-        sc, tv = log_widget("", 150)
+        sc, tv = log_widget("", 140)
         st = Gtk.Label(label="Select optional components to install via APT.", xalign=0)
         for binary, pkg, desc in tools:
             installed = shutil.which(binary) is not None
@@ -363,10 +386,27 @@ class CentresWindow(Gtk.Window):
                 ib.connect("clicked", lambda *_, p=pkg: stream_cmd(["pkexec", "apt-get", "install", "-y", p], tv, st))
                 r.pack_end(ib, False, False, 0)
             b.pack_start(r, False, False, 0)
-        perf_b = Gtk.Button(label="Enable SanOS Performance Mode")
+
+        row_g = Gtk.Box(spacing=8)
+        perf_b = Gtk.Button(label="Enable Performance Mode")
         perf_b.get_style_context().add_class("suggested-action")
         perf_b.connect("clicked", lambda *_: (run_cmd(["sanos-power", "set", "performance"]), st.set_text("Performance mode activated.")))
-        b.pack_start(perf_b, False, False, 0)
+        add_g = Gtk.Button(label="Add Non-Steam Windows Game...")
+        add_g.connect("clicked", lambda *_: launch_app("sanos-win-installer --game"))
+        mgr_g = Gtk.Button(label="Manage Windows Games")
+        mgr_g.connect("clicked", lambda *_: launch_app("sanos-win-installer --manage"))
+        row_g.pack_start(perf_b, False, False, 0)
+        row_g.pack_start(add_g, False, False, 0)
+        row_g.pack_start(mgr_g, False, False, 0)
+        b.pack_start(row_g, False, False, 0)
+
+        warn = Gtk.Label(
+            label="Compatibility note: Not all Windows games work on Linux. Titles requiring kernel-level anti-cheat (e.g. Vanguard, RICOCHET, disabled BattlEye/EAC) or incompatible DRM are unsupported.",
+            xalign=0,
+        )
+        warn.set_line_wrap(True)
+        warn.set_opacity(0.72)
+        b.pack_start(warn, False, False, 0)
         b.pack_start(sc, False, False, 0)
         b.pack_start(st, False, False, 0)
         box.pack_start(c, False, False, 0)

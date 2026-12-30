@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=SanOS Windows Installer
+Comment=Inspect and install Windows EXE/MSI applications in isolated Wine/Proton prefixes
+Exec=sanos-win-installer %f
+Icon=sanos-exe
+Terminal=false
+Type=Application
+Categories=System;Utility;Windows;
+MimeType=application/x-ms-dos-executable;application/x-msi;application/x-msdownload;
+StartupWMClass=sanos-win-installer
+Actions=Manage;
+
+[Desktop Action Manage]
+Name=Manage Windows Apps & Games
+Exec=sanos-win-installer --manage

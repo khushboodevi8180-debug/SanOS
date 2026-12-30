@@ -371,6 +371,54 @@ def write_icon_system():
         """,
     )
 
+    # 18f. Windows Compatibility Layer (Wine) — original Fluent cobalt/amber glass panes
+    write_svg(
+        "sanos-wine",
+        defs="""
+        <linearGradient id="wineg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+        <linearGradient id="wineg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1e293b"/><stop offset="1" stop-color="#0f172a"/></linearGradient>
+        """,
+        body="""
+        <rect x="8" y="8" width="48" height="48" rx="10" fill="url(#wineg2)" stroke="#475569" stroke-width="1.4"/>
+        <rect x="17" y="17" width="13.5" height="13.5" rx="2.5" fill="url(#wineg1)"/>
+        <rect x="33.5" y="17" width="13.5" height="13.5" rx="2.5" fill="#60a5fa" opacity="0.88"/>
+        <rect x="17" y="33.5" width="13.5" height="13.5" rx="2.5" fill="#0284c7" opacity="0.88"/>
+        <rect x="33.5" y="33.5" width="13.5" height="13.5" rx="2.5" fill="#f59e0b" opacity="0.92"/>
+        """,
+    )
+
+    # 18g. Windows Executable / MSI Installer — Fluent dark slate document with cobalt badge
+    write_svg(
+        "sanos-exe",
+        defs="""
+        <linearGradient id="exeg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient>
+        <linearGradient id="exeg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1e293b"/><stop offset="1" stop-color="#0f172a"/></linearGradient>
+        """,
+        body="""
+        <path d="M12 10h26l14 14v30a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4z" fill="url(#exeg2)" stroke="#475569" stroke-width="1.2"/>
+        <path d="M38 10v14h14" fill="#334155"/>
+        <rect x="18" y="28" width="28" height="20" rx="3" fill="url(#exeg1)"/>
+        <rect x="24" y="32.5" width="6.5" height="4.8" rx="1" fill="#ffffff" opacity="0.95"/>
+        <rect x="32.5" y="32.5" width="6.5" height="4.8" rx="1" fill="#ffffff" opacity="0.78"/>
+        <rect x="24" y="39" width="6.5" height="4.8" rx="1" fill="#ffffff" opacity="0.78"/>
+        <rect x="32.5" y="39" width="6.5" height="4.8" rx="1" fill="#ffffff" opacity="0.95"/>
+        <rect x="18" y="18" width="14" height="3.2" rx="1.2" fill="#60a5fa" opacity="0.9"/>
+        """,
+    )
+
+    # 18h. Proton / Vulkan Gaming Compatibility Layer — sleek diamond prism
+    write_svg(
+        "sanos-proton",
+        defs="""
+        <linearGradient id="prtg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient>
+        """,
+        body="""
+        <rect x="8" y="8" width="48" height="48" rx="12" fill="#18181b" stroke="#8b5cf6" stroke-width="1.4"/>
+        <polygon points="32,14 48,26 42,48 22,48 16,26" fill="url(#prtg1)" opacity="0.92"/>
+        <polygon points="27,25 41,32 27,39" fill="#ffffff" opacity="0.95"/>
+        """,
+    )
+
     # 19-23. File Manager types
     write_svg("sanos-file-doc", body='<path d="M14 6h24l12 12v38a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/><path d="M38 6v12h12" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"/><rect x="19" y="25" width="24" height="3" rx="1" fill="#0078d4"/><rect x="19" y="33" width="24" height="2.4" rx="1" fill="#94a3b8"/><rect x="19" y="40" width="18" height="2.4" rx="1" fill="#94a3b8"/><rect x="19" y="47" width="22" height="2.4" rx="1" fill="#cbd5e1"/>')
     write_svg("sanos-file-iso", defs='<linearGradient id="isog" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2e8f0"/><stop offset="0.5" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/></linearGradient>', body='<circle cx="32" cy="32" r="24" fill="url(#isog)" stroke="#64748b" stroke-width="1"/><circle cx="32" cy="32" r="8" fill="#1e293b"/><circle cx="32" cy="32" r="3.5" fill="#f8fafc"/>')

@@ -933,6 +933,8 @@ class SanOSShell:
                 ("APK Installer", "sanos-apk-installer"), ("Android Apps Manager", "sanos-apk-installer --manage"),
                 ("SanOS App Store", "sanos-store"), ("Android & Play Store", "sanos-store --tab android"),
                 ("Local Packages (.deb / AppImage)", "sanos-store --tab local"), ("App Store Updates", "sanos-store --tab updates"),
+                ("Windows Installer (.exe / .msi)", "sanos-win-installer"), ("Windows Apps & Wine", "sanos-store --tab windows"),
+                ("Windows Settings & Prefixes", "sanos-settings windows"),
                 ("Workspaces (Mission Control)", "sanos-mission-control"),
                 ("Animation Settings", "sanos-settings personalization"),
                 ("Widgets & Telemetry", "sanos-widgets"),

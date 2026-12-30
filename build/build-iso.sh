@@ -137,17 +137,17 @@ insmod png
 terminal_output gfxterm
 set theme=/boot/grub/themes/sanos/theme.txt
 
-menuentry "Try or Install SanOS 1.4 (Wayland - Recommended)" {
+menuentry "Try or Install SanOS 1.5 (Wayland - Recommended)" {
     linux /live/vmlinuz boot=live components quiet splash username=live user-fullname="SanOS Live User"
     initrd /live/initrd
 }
 
-menuentry "Try or Install SanOS 1.4 (X11 Safe Graphics Fallback)" {
+menuentry "Try or Install SanOS 1.5 (X11 Safe Graphics Fallback)" {
     linux /live/vmlinuz boot=live components nomodeset xforcevesa username=live user-fullname="SanOS Live User"
     initrd /live/initrd
 }
 
-menuentry "SanOS 1.4 (Verbose Diagnostic Boot / Serial)" {
+menuentry "SanOS 1.5 (Verbose Diagnostic Boot / Serial)" {
     linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 username=live
     initrd /live/initrd
 }

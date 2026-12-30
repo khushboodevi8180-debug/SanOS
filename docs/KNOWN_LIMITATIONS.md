@@ -1,4 +1,4 @@
-# SanOS 1.4 — Known Limitations & Transparency Notes
+# SanOS 1.5 — Known Limitations & Transparency Notes
 
 To remain honest and accurate about what is verified versus hardware-dependent:
 
@@ -11,4 +11,5 @@ To remain honest and accurate about what is verified versus hardware-dependent:
 7. **Native APK Installation & Waydroid Runtime**: `sanos-apk-installer` uses a pure-Python AXML parser for local inspection/validation without needing Waydroid installed, and optionally enriches metadata via `aapt2`/`aapt`. Actual Android app installation, launching, and uninstallation require a Waydroid-initialized system with kernel `binder` support and a compatible GPU/Wayland session; ARM-only APKs on `x86_64` are flagged during inspection unless an ARM translation layer is configured.
 8. **Google Play Store, Play Services & Play Integrity**: SanOS never bundles or redistributes proprietary Google packages and never bypasses Google device certification or Play Integrity. Users who want Google Play may initialize the official upstream Waydroid `GAPPS` image (`sudo waydroid init -s GAPPS -f`) and register their own device Android ID at `https://www.google.com/android/uncertified/` if prompted. Apps enforcing hardware-backed Play Integrity may still decline to run in containers. The 100% open-source F-Droid Android catalogue works without Google services.
 9. **Ratings & Reviews**: SanOS App Store only displays ratings when a trustworthy live upstream source provides them; it never fabricates star ratings or user reviews.
+10. **Windows Compatibility (Wine / Proton / Anti-Cheat)**: Wine, winetricks, Steam, Proton, DXVK, and VKD3D-Proton are intentionally kept optional (not pre-bundled in the ~921 MB base ISO) so 2 GB RAM systems stay lean. Not all Windows apps or games run on Linux: titles requiring kernel-mode anti-cheat drivers (e.g. Vanguard, RICOCHET, disabled BattlEye/EAC), ARM64-only binaries, or incompatible DRM are unsupported. Check ProtonDB / WineHQ AppDB before installing commercial games.
 

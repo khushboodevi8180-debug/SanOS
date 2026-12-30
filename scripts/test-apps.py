@@ -32,6 +32,9 @@ py_files = [
     ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_apk_parser.py",
     ROOT / "packages/sanos-centres/usr/bin/sanos-apk-installer",
     ROOT / "packages/sanos-centres/usr/bin/sanos-android-launch",
+    ROOT / "packages/sanos-centres/usr/lib/sanos/sanos_win_compat.py",
+    ROOT / "packages/sanos-centres/usr/bin/sanos-win-installer",
+    ROOT / "packages/sanos-centres/usr/bin/sanos-win-launch",
     ROOT / "packages/sanos-installer/usr/bin/sanos-installer",
     ROOT / "packages/sanos-installer/usr/lib/sanos/sanos-install-backend",
 ]
@@ -71,6 +74,9 @@ assets = [
     ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-flatpak.png",
     ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-appimage.png",
     ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-google-diag.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-wine.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-exe.png",
+    ROOT / "packages/sanos-branding/usr/share/icons/hicolor/256x256/apps/sanos-proton.png",
     ROOT / "packages/sanos-branding/usr/share/sounds/sanos/startup.wav",
     ROOT / "packages/sanos-branding/usr/share/sounds/sanos/notification.wav",
 ]
@@ -352,6 +358,123 @@ with tempfile.TemporaryDirectory(prefix="sanos-test-store-") as td:
         print(f"[PASS] Flatpak graceful check, F-Droid offline catalog ({len(fd_items)} FOSS apps), and input/gamepad probe verified")
     else:
         ERRORS.append(f"Android/Flatpak offline checks failed: fd={len(fd_items)}, inp={inp_dev}")
+
+# 10. Universal Windows / Wine / Proton Compatibility QA tests
+import sanos_win_compat as wc
+
+def _build_min_pe(machine: int, opt_magic: int, subsys: int = 2, has_cert: bool = False) -> bytes:
+    pe_off = 0x80
+    dos = bytearray(pe_off)
+    dos[:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, pe_off)
+    opt_sz = 240 if opt_magic == 0x020B else 224
+    coff = struct.pack("<4sHHIIIHH", b"PE\x00\x00", machine, 1, 0, 0, 0, opt_sz, 0)
+    opt = bytearray(opt_sz)
+    struct.pack_into("<H", opt, 0, opt_magic)
+    struct.pack_into("<H", opt, 68, subsys)
+    if has_cert:
+        cert_off = 144 if opt_magic == 0x020B else 128
+        struct.pack_into("<II", opt, cert_off, 0x2000, 0x400)
+    return bytes(dos) + coff + bytes(opt) + b"\x00" * 64
+
+with tempfile.TemporaryDirectory(prefix="sanos-test-win-") as td:
+    tdp = Path(td)
+    exe32 = tdp / "App32.exe"
+    exe64 = tdp / "Game64_Setup.exe"
+    exearm = tdp / "ArmApp.exe"
+    msi_f = tdp / "Installer.msi"
+    bad_f = tdp / "Fake.exe"
+    exe32.write_bytes(_build_min_pe(0x014C, 0x010B, subsys=2, has_cert=False))
+    exe64.write_bytes(_build_min_pe(0x8664, 0x020B, subsys=2, has_cert=True))
+    exearm.write_bytes(_build_min_pe(0xAA64, 0x020B, subsys=2, has_cert=False))
+    msi_f.write_bytes(wc.OLE2_MAGIC + b"\x00" * 128)
+    bad_f.write_bytes(b"NOT_A_PE_BINARY" * 10)
+
+    i32 = wc.inspect_windows_file(exe32)
+    i64 = wc.inspect_windows_file(exe64)
+    iarm = wc.inspect_windows_file(exearm)
+    imsi = wc.inspect_windows_file(msi_f)
+    ibad = wc.inspect_windows_file(bad_f)
+    if (i32.valid and i32.arch == "x86" and i32.arch_bits == 32 and not i32.has_authenticode
+        and i64.valid and i64.arch == "x86_64" and i64.arch_bits == 64 and i64.has_authenticode and i64.likely_installer
+        and iarm.valid and not iarm.arch_compatible
+        and imsi.valid and imsi.kind == "msi"
+        and not ibad.valid):
+        print("[PASS] Windows PE32/PE32+/MSI inspector validated 32-bit, 64-bit, Authenticode, ARM64 warning, MSI, and rejected corrupt EXE")
+    else:
+        ERRORS.append(f"PE/MSI inspector failed: 32={i32}, 64={i64}, arm={iarm}, msi={imsi}, bad={ibad}")
+
+    # Isolated PrefixManager + safe deletion + save data backup
+    pm = wc.PrefixManager(root=tdp / "prefixes")
+    ok1, p1, _ = pm.create("Office", arch="win64", win_ver="win11", graphics="wined3d", init_with_wine=False)
+    ok2, p2, _ = pm.create("Retro32", arch="win32", win_ver="win7", graphics="dxvk", init_with_wine=False)
+    save_file = Path(p1["path"]) / "drive_c" / "users" / "user" / "Documents" / "save.dat"
+    save_file.parent.mkdir(parents=True, exist_ok=True)
+    save_file.write_text("IMPORTANT_SAVE")
+    app_exe = Path(p1["path"]) / "drive_c" / "Program Files" / "MyApp" / "MyApp.exe"
+    app_exe.parent.mkdir(parents=True, exist_ok=True)
+    app_exe.write_bytes(_build_min_pe(0x8664, 0x020B))
+    scanned = pm.scan_executables("office")
+    refused, _ = pm.delete("office", confirm=False)
+    deleted, del_msg = pm.delete("office", confirm=True, preserve_user_data=True)
+    backup_exists = any((tdp / "prefixes" / "_saved-data").rglob("save.dat"))
+    if ok1 and ok2 and p1["path"] != p2["path"] and scanned and not refused and deleted and backup_exists:
+        print("[PASS] Isolated Wine PrefixManager verified (win64/win32, launcher scan, unconfirmed delete block, save backup)")
+    else:
+        ERRORS.append(f"PrefixManager failed: ok1={ok1}, ok2={ok2}, scan={scanned}, ref={refused}, del={deleted} {del_msg}, bkp={backup_exists}")
+
+    # WinAppRegistry + Start menu .desktop generation + clean removal
+    reg = wc.WinAppRegistry(registry_file=tdp / "win-apps.json", desktop_dir=tdp / "desktop")
+    ent = reg.register(
+        name="Indie Quest", exe_path=str(exe64), prefix_slug="retro32", prefix_path=p2["path"],
+        runner="proton", proton_path="/opt/proton/proton", is_game=True, graphics="vkd3d-proton",
+        create_shortcut=True,
+    )
+    df = Path(ent["desktop_file"])
+    df_txt = df.read_text(encoding="utf-8") if df.exists() else ""
+    ok_rm, _ = reg.remove("indie-quest", preserve_user_data=True)
+    if df_txt and "sanos-win-launch indie-quest" in df_txt and "Fullscreen" in df_txt and "Configure" in df_txt and ok_rm and not df.exists():
+        print("[PASS] WinAppRegistry unified Start menu .desktop entry (Launch/Fullscreen/Configure) and clean removal verified")
+    else:
+        ERRORS.append(f"WinAppRegistry failed: ent={ent}, df={df_txt[:120]}, rm={ok_rm}")
+
+    # Launch command builder (Wine, MSI, Proton + DXVK/VKD3D env)
+    c_wine, e_wine = wc.build_launch_cmd(exe32, p2["path"], graphics="dxvk", resolution="1280x720")
+    c_msi, _ = wc.build_launch_cmd(msi_f, p2["path"], is_msi=True)
+    c_prot, e_prot = wc.build_launch_cmd(exe64, p2["path"], runner="proton", proton_path="/opt/proton/proton", graphics="vkd3d-proton")
+    if ("explorer" in c_wine and "WINEDLLOVERRIDES" in e_wine
+        and "msiexec" in c_msi
+        and c_prot[0] == "/opt/proton/proton" and "STEAM_COMPAT_DATA_PATH" in e_prot and "d3d12" in e_prot["WINEDLLOVERRIDES"]):
+        print("[PASS] build_launch_cmd verified for Wine DXVK virtual desktop, MSI, and Proton VKD3D-Proton")
+    else:
+        ERRORS.append(f"build_launch_cmd failed: wine={c_wine}, msi={c_msi}, prot={c_prot}")
+
+    # Anti-cheat honesty & runtime detection honesty
+    ac_bad = wc.check_game_compatibility("Valorant")
+    ac_gen = wc.check_game_compatibility("My Indie Game")
+    wrt = wc.detect_win_runtime()
+    if ac_bad["status"] == "LIKELY_UNSUPPORTED" and "Vanguard" in ac_bad["warning"] and ac_gen["status"] == "COMPAT_VARIES" and "wine_installed" in wrt:
+        print(f"[PASS] Anti-cheat honesty & Windows runtime diagnostics verified (wine_installed={wrt['wine_installed']}, vulkan={wrt['vulkan_ok']})")
+    else:
+        ERRORS.append(f"Honesty check failed: ac_bad={ac_bad}, ac_gen={ac_gen}, wrt={wrt}")
+
+# Cross-platform dedup check: Windows app must NOT collapse with Linux or Android
+dedup3 = sb.deduplicate_apps([
+    sb.AppItem(id="vlc", name="VLC", source="apt"),
+    sb.AppItem(id="vlc", name="VLC", source="wine"),
+    sb.AppItem(id="org.videolan.vlc", name="VLC", source="fdroid"),
+])
+if len(dedup3) == 3:
+    print("[PASS] Deduplication keeps Linux (APT), Windows (Wine), and Android (F-Droid) distinct")
+else:
+    ERRORS.append(f"3-platform deduplication collapsed distinct platforms: {dedup3}")
+
+# Validate sanos-win.xml well-formedness
+import xml.etree.ElementTree as ET
+for xf in (ROOT / "packages/sanos-centres/usr/share/mime/packages/sanos-win.xml",
+           ROOT / "packages/sanos-centres/usr/share/mime/packages/sanos-apk.xml"):
+    ET.parse(str(xf))
+print("[PASS] MIME XML files (sanos-win.xml & sanos-apk.xml) are strictly well-formed")
 
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")

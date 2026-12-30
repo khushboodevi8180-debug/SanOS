@@ -60,6 +60,8 @@ SOURCE_LABELS = {
     "flathub": "Flathub",
     "appimage": "AppImage",
     "deb": "Local .deb",
+    "wine": "Windows (Wine)",
+    "proton": "Windows (Proton)",
     "android": "Android (Waydroid)",
     "fdroid": "F-Droid (Android FOSS)",
 }
@@ -323,9 +325,11 @@ class StoreCache:
 # ---------------------------------------------------------------------------
 
 def _canonical_app_key(item: AppItem) -> str:
-    """Normalize app name for cross-source deduplication (never merges Android w/ Linux)."""
+    """Normalize app name for cross-source deduplication (keeps Linux/Windows/Android distinct)."""
     if item.source in ("android", "fdroid"):
         return f"android:{re.sub(r'[^a-z0-9]+', '', item.id.lower())}"
+    if item.source in ("wine", "proton"):
+        return f"windows:{re.sub(r'[^a-z0-9]+', '', item.id.lower())}"
     if item.source == "deb":
         return f"deb:{item.id.lower()}"
     base = item.name.lower()
@@ -336,7 +340,10 @@ def _canonical_app_key(item: AppItem) -> str:
 
 def deduplicate_apps(items: list[AppItem], prefer_source: str = "apt") -> list[AppItem]:
     """Collapse identical apps across APT/Flatpak/Flathub/AppImage, preserving alt_sources."""
-    source_rank = {"apt": 0, "flatpak": 1, "flathub": 2, "appimage": 3, "deb": 4, "android": 5, "fdroid": 6}
+    source_rank = {
+        "apt": 0, "flatpak": 1, "flathub": 2, "appimage": 3, "deb": 4,
+        "wine": 5, "proton": 6, "android": 7, "fdroid": 8,
+    }
     if prefer_source == "flatpak":
         source_rank["flatpak"] = -1
         source_rank["flathub"] = -1
@@ -1581,3 +1588,46 @@ def fetch_fdroid_catalog(cache: StoreCache, offline: bool = False) -> list[AppIt
             )
         )
     return items
+
+
+def list_windows_app_items() -> list[AppItem]:
+    """Convert registered Wine/Proton apps & games into unified AppItem entries."""
+    try:
+        from sanos_win_compat import WinAppRegistry
+        reg = WinAppRegistry()
+        rows = reg.list_apps()
+    except Exception:
+        return []
+    out: list[AppItem] = []
+    for r in rows:
+        runner = r.get("runner", "wine")
+        is_game = bool(r.get("is_game", False))
+        out.append(
+            AppItem(
+                id=r.get("id", ""),
+                name=r.get("name", r.get("id", "Windows App")),
+                summary=f"{'Windows Game' if is_game else 'Windows App'} via {runner.title()} (prefix: {r.get('prefix_slug', 'default')}, {r.get('graphics', 'wined3d').upper()})",
+                description=(
+                    f"Executable: {r.get('exe_path', '')}\n"
+                    f"Isolated Prefix: {r.get('prefix_path', '')}\n"
+                    f"Windows Version: {r.get('win_ver', 'win10')}\n"
+                    f"Graphics Translation: {r.get('graphics', 'wined3d').upper()}\n"
+                    f"Compatibility Note: {r.get('compat_note') or 'Runs via compatibility layer (not native Linux).'}"
+                ),
+                source="proton" if runner == "proton" else "wine",
+                category="Games" if is_game else "Utilities",
+                version=r.get("win_ver", ""),
+                installed_version=r.get("win_ver", ""),
+                installed=Path(r.get("exe_path", "")).exists(),
+                developer="Windows Application (Compatibility Layer)",
+                license="Publisher license (third-party executable)",
+                icon="sanos-proton" if runner == "proton" else ("sanos-gaming" if is_game else "sanos-wine"),
+                verified_signature=False,
+                signature_note="Local Windows executable — isolated in Wine/Proton prefix (non-root).",
+                launch_cmd=f"sanos-win-launch {r.get('id', '')}",
+                sha256=r.get("sha256", ""),
+                extra=dict(r),
+            )
+        )
+    return out
+

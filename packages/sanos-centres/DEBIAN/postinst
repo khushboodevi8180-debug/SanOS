@@ -8,5 +8,7 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 if command -v xdg-mime >/dev/null 2>&1; then
     xdg-mime default sanos-apk-installer.desktop application/vnd.android.package-archive >/dev/null 2>&1 || true
+    xdg-mime default sanos-win-installer.desktop application/x-ms-dos-executable >/dev/null 2>&1 || true
+    xdg-mime default sanos-win-installer.desktop application/x-msi >/dev/null 2>&1 || true
 fi
 exit 0
