@@ -4,6 +4,19 @@ All notable changes to **SanOS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags correspond to automated GitHub Actions builds publishing `SanOS-1.0-amd64.iso`, `SanOS-Setup.exe`, and `SHA256SUMS`.
 
+## [1.7.1] - 2026-12-30
+
+### Fixed
+- **Critical ISO Boot Panic (`mount: /root/dev: mount point does not exist` / `unknown-block(0, 0)`)**: `build/build-iso.sh` previously passed `-e boot proc sys dev tmp run var/tmp` to `mksquashfs`, which excluded the mount-point directories themselves and `/boot` from `filesystem.squashfs`. Fixed with `-wildcards -e 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' 'var/tmp/*' '.debootstrapped'` so empty mount points and `/boot` (kernel + initrd for disk installs) are always preserved.
+- **GRUB Root Detection for Rufus / UEFI**: Added `insmod iso9660`, `insmod fat`, `insmod search_fs_file`, and `search --no-floppy --set=root --file /live/filesystem.squashfs` to `boot/grub/grub.cfg`.
+- **Automated Squashfs Gate**: Added a build-time verification check (via temp file to avoid `SIGPIPE` under `pipefail`) that aborts ISO creation if any of `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/tmp`, or `/var/tmp` is missing from `filesystem.squashfs`.
+
+### Verified
+- Live QEMU boot test (`qemu-system-x86_64 -m 2048 -smp 2`) mounted `filesystem.squashfs`, switched root cleanly, and booted **Debian 13 / SanOS `systemd` PID 1** with zero kernel panic.
+- Rebuilt hybrid BIOS + UEFI ISO: `output/SanOS-1.0-amd64.iso` (`985 MB`, SHA-256 `37c393659baf669048dca7379166d0c9fcb61381aa68360828d05d6711f02874`).
+
+---
+
 ## [1.7.0] - 2026-12-30
 
 ### Added
@@ -120,6 +133,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - QEMU BIOS GRUB boot screenshot verified (`build/work/qemu-bios-grub.png`).
 - GitHub Actions release build `v1.1.0` (run `51037067895`): **success**.
 
+[1.7.1]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/khushboodevi8180-debug/SanOS/compare/v1.4.0...v1.5.0

@@ -134,20 +134,24 @@ set gfxmode=1280x720,1024x768,auto
 insmod all_video
 insmod gfxterm
 insmod png
+insmod iso9660
+insmod fat
+insmod search_fs_file
 terminal_output gfxterm
+search --no-floppy --set=root --file /live/filesystem.squashfs
 set theme=/boot/grub/themes/sanos/theme.txt
 
-menuentry "Try or Install SanOS 1.7 (Wayland - Recommended)" {
+menuentry "Try or Install SanOS 1.7.1 (Wayland - Recommended)" {
     linux /live/vmlinuz boot=live components quiet splash username=live user-fullname="SanOS Live User"
     initrd /live/initrd
 }
 
-menuentry "Try or Install SanOS 1.7 (X11 Safe Graphics Fallback)" {
+menuentry "Try or Install SanOS 1.7.1 (X11 Safe Graphics Fallback)" {
     linux /live/vmlinuz boot=live components nomodeset xforcevesa username=live user-fullname="SanOS Live User"
     initrd /live/initrd
 }
 
-menuentry "SanOS 1.7 (Verbose Diagnostic Boot / Serial)" {
+menuentry "SanOS 1.7.1 (Verbose Diagnostic Boot / Serial)" {
     linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 username=live
     initrd /live/initrd
 }
@@ -167,12 +171,30 @@ for mp in dev/pts dev sys proc; do
     sudo umount -lf "$CHROOT/$mp"
   fi
 done
+# Ensure critical Linux mount-point directories exist inside the chroot before squashfs
+sudo mkdir -p "$CHROOT/boot" "$CHROOT/proc" "$CHROOT/sys" "$CHROOT/dev" "$CHROOT/tmp" "$CHROOT/run" "$CHROOT/var/tmp"
+sudo chmod 1777 "$CHROOT/tmp" "$CHROOT/var/tmp"
 
 echo "[5/6] Compressing rootfs into squashfs (zstd)..."
+# IMPORTANT: Keep /boot (needed for disk installs) AND keep empty /proc, /sys, /dev, /run, /tmp, /var/tmp mount points!
 sudo mksquashfs "$CHROOT" "$ISO_ROOT/live/filesystem.squashfs" \
   -comp zstd -Xcompression-level 12 -b 256K \
-  -e boot proc sys dev tmp run var/tmp .debootstrapped \
+  -wildcards \
+  -e 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' 'var/tmp/*' '.debootstrapped' \
   -noappend
+
+echo "  Verifying critical directories inside filesystem.squashfs..."
+SQ_LIST_FILE=$(mktemp)
+unsquashfs -l "$ISO_ROOT/live/filesystem.squashfs" > "$SQ_LIST_FILE"
+for req_dir in boot dev proc sys run tmp var/tmp; do
+  if ! grep -qx "squashfs-root/${req_dir}" "$SQ_LIST_FILE"; then
+    rm -f "$SQ_LIST_FILE"
+    echo "ERROR: Missing required directory /${req_dir} in filesystem.squashfs!" >&2
+    exit 1
+  fi
+done
+rm -f "$SQ_LIST_FILE"
+echo "  VERIFIED: /boot, /dev, /proc, /sys, /run, /tmp, /var/tmp present in squashfs."
 
 echo "[6/6] Building hybrid BIOS + UEFI bootable ISO..."
 # Use grub-mkrescue for a rock-solid universal hybrid BIOS + UEFI ISO!
