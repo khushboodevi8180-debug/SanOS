@@ -92,6 +92,7 @@ def output_box(text: str, max_h: int = 160) -> Gtk.ScrolledWindow:
 
 SECTIONS = [
     ("personalization", "Personalization", "preferences-desktop-theme-symbolic"),
+    ("dock", "Dock & Desktop", "view-grid-symbolic"),
     ("display", "Display", "video-display-symbolic"),
     ("sound", "Sound", "audio-volume-high-symbolic"),
     ("network", "Network & Internet", "network-wireless-symbolic"),
@@ -115,7 +116,7 @@ SECTIONS = [
 class SanOSSettingsWindow(Gtk.Window):
     def __init__(self, initial_page: str = "personalization"):
         super().__init__(title="SanOS Settings")
-        self.set_default_size(1020, 660)
+        self.set_default_size(980, 610)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_icon_name("sanos-settings")
         self.cfg = load_config()
@@ -242,9 +243,16 @@ class SanOSSettingsWindow(Gtk.Window):
         wp_combo.set_active_id(self.cfg.get("wallpaper", WALLPAPERS[0][1]))
         wp_combo.connect("changed", lambda c: (self.cfg.__setitem__("wallpaper", c.get_active_id()), self._apply_cfg()))
         b2.pack_start(wp_combo, False, False, 0)
+        dw_row = Gtk.Box(spacing=10)
+        dw_row.pack_start(Gtk.Label(label="Dynamic wallpaper rotation (every 15 min):", xalign=0), True, True, 0)
+        dw_sw = Gtk.Switch()
+        dw_sw.set_active(bool(self.cfg.get("dynamic_wallpaper", False)))
+        dw_sw.connect("notify::active", lambda w, _: (self.cfg.__setitem__("dynamic_wallpaper", w.get_active()), self._apply_cfg()))
+        dw_row.pack_end(dw_sw, False, False, 0)
+        b2.pack_start(dw_row, False, False, 0)
         box.pack_start(f2, False, False, 0)
 
-        f3, b3 = card("Effects, Motion & Taskbar", "Adjust transparency, Animation Engine profile, Reduce Motion, and taskbar alignment.")
+        f3, b3 = card("Effects, Motion & Taskbar", "Adjust transparency, Animation Engine profile, Reduce Motion, and animation level.")
         try:
             from sanos_anim import detect_hardware_tier, effective_profile
             hw = detect_hardware_tier()
@@ -258,6 +266,29 @@ class SanOSSettingsWindow(Gtk.Window):
             b3.pack_start(hw_lbl, False, False, 2)
         except Exception:
             pass
+
+        al_row = Gtk.Box(spacing=10)
+        al_row.pack_start(Gtk.Label(label="Animation level:", xalign=0), True, True, 0)
+        al_cb = Gtk.ComboBoxText()
+        al_cb.append("off", "Off")
+        al_cb.append("reduced", "Reduced")
+        al_cb.append("normal", "Normal")
+        al_cb.append("smooth", "Smooth")
+        al_cb.set_active_id(str(self.cfg.get("animation_level", "normal")).lower())
+
+        def _on_al(c):
+            lvl = c.get_active_id()
+            self.cfg["animation_level"] = lvl
+            self.cfg["reduced_motion"] = (lvl == "off")
+            self.cfg["animations"] = (lvl != "off")
+            self.cfg["animation_quality"] = {"off": "off", "reduced": "light", "normal": "auto", "smooth": "full"}.get(lvl, "auto")
+            self._apply_cfg()
+            if shutil.which("sanos-animctl"):
+                subprocess.Popen(["sanos-animctl", "apply"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        al_cb.connect("changed", _on_al)
+        al_row.pack_end(al_cb, False, False, 0)
+        b3.pack_start(al_row, False, False, 0)
 
         aq_row = Gtk.Box(spacing=10)
         aq_row.pack_start(Gtk.Label(label="Animation quality:", xalign=0), True, True, 0)
@@ -323,15 +354,81 @@ class SanOSSettingsWindow(Gtk.Window):
         b3.pack_start(blr_row, False, False, 0)
 
         trow = Gtk.Box(spacing=10)
-        trow.pack_start(Gtk.Label(label="Taskbar alignment:", xalign=0), True, True, 0)
+        trow.pack_start(Gtk.Label(label="Classic taskbar alignment:", xalign=0), True, True, 0)
         tc = Gtk.ComboBoxText()
-        tc.append("center", "Center (Windows 11 style)")
+        tc.append("center", "Center")
         tc.append("left", "Left")
         tc.set_active_id(self.cfg.get("taskbar_align", "center"))
         tc.connect("changed", lambda c: (self.cfg.__setitem__("taskbar_align", c.get_active_id()), self._apply_cfg()))
         trow.pack_end(tc, False, False, 0)
         b3.pack_start(trow, False, False, 0)
         box.pack_start(f3, False, False, 0)
+
+    # 1b. Dock & Desktop (macOS-inspired shell controls + Classic recovery path)
+    def _page_dock(self, box):
+        def _reload_shell():
+            self._apply_cfg()
+            subprocess.Popen(["pkill", "-USR1", "-f", "/usr/bin/sanos-shell"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        f0, b0 = card("Desktop Layout", "Switch between the macOS-inspired Menu Bar + Dock and the classic taskbar recovery layout.")
+        lrow = Gtk.Box(spacing=10)
+        lrow.pack_start(Gtk.Label(label="Shell layout:", xalign=0), True, True, 0)
+        lc = Gtk.ComboBoxText()
+        lc.append("macos", "macOS-Inspired (Menu Bar + Floating Dock)")
+        lc.append("classic", "Classic Taskbar (Recovery Fallback)")
+        lc.set_active_id(str(self.cfg.get("desktop_layout", "macos")).lower())
+        lc.connect("changed", lambda c: (self.cfg.__setitem__("desktop_layout", c.get_active_id()), _reload_shell()))
+        lrow.pack_end(lc, False, False, 0)
+        b0.pack_start(lrow, False, False, 0)
+        box.pack_start(f0, False, False, 0)
+
+        f1, b1 = card("Floating Dock", "Customize position, size, spacing, auto-hide, and hover magnification.")
+        prow = Gtk.Box(spacing=10)
+        prow.pack_start(Gtk.Label(label="Dock position:", xalign=0), True, True, 0)
+        pc = Gtk.ComboBoxText()
+        pc.append("bottom", "Bottom")
+        pc.append("left", "Left")
+        pc.append("right", "Right")
+        pc.set_active_id(str(self.cfg.get("dock_position", "bottom")).lower())
+        pc.connect("changed", lambda c: (self.cfg.__setitem__("dock_position", c.get_active_id()), _reload_shell()))
+        prow.pack_end(pc, False, False, 0)
+        b1.pack_start(prow, False, False, 0)
+
+        sz_row = Gtk.Box(spacing=10)
+        sz_row.pack_start(Gtk.Label(label="Icon size (32 – 68 px):", xalign=0), False, False, 0)
+        sz_sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 32, 68, 2)
+        sz_sc.set_digits(0)
+        sz_sc.set_value(float(self.cfg.get("dock_size", 44)))
+        sz_sc.connect("value-changed", lambda w: (self.cfg.__setitem__("dock_size", int(w.get_value())), self._apply_cfg()))
+        sz_row.pack_start(sz_sc, True, True, 0)
+        b1.pack_start(sz_row, False, False, 0)
+
+        sp_row = Gtk.Box(spacing=10)
+        sp_row.pack_start(Gtk.Label(label="Icon spacing (2 – 14 px):", xalign=0), False, False, 0)
+        sp_sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 2, 14, 1)
+        sp_sc.set_digits(0)
+        sp_sc.set_value(float(self.cfg.get("dock_spacing", 6)))
+        sp_sc.connect("value-changed", lambda w: (self.cfg.__setitem__("dock_spacing", int(w.get_value())), self._apply_cfg()))
+        sp_row.pack_start(sp_sc, True, True, 0)
+        b1.pack_start(sp_row, False, False, 0)
+
+        for key, label in [
+            ("dock_autohide", "Automatically hide and show the Dock"),
+            ("dock_magnification", "Magnify icons on hover"),
+        ]:
+            hr = Gtk.Box()
+            hr.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+            sw = Gtk.Switch()
+            sw.set_active(bool(self.cfg.get(key, key == "dock_magnification")))
+            sw.connect("notify::active", lambda s, _, k=key: (self.cfg.__setitem__(k, s.get_active()), _reload_shell()))
+            hr.pack_end(sw, False, False, 0)
+            b1.pack_start(hr, False, False, 0)
+
+        apply_b = Gtk.Button(label="Apply Dock Changes Now")
+        apply_b.get_style_context().add_class("suggested-action")
+        apply_b.connect("clicked", lambda *_: _reload_shell())
+        b1.pack_start(apply_b, False, False, 0)
+        box.pack_start(f1, False, False, 0)
 
     # 2. Display
     def _page_display(self, box):

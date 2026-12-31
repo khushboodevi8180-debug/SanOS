@@ -719,6 +719,40 @@ if (cats == {"openssl": "security", "linux-image-amd64": "system", "mousepad": "
 else:
     ERRORS.append(f"Stage 6 checks failed: cats={cats}, sz={sz_tot}, bzip={blocked_zip}, btar={blocked_tar}")
 
+# 12. SanOS 1.8 macOS-Inspired Desktop Redesign checks
+import xml.etree.ElementTree as _ET
+import sanos_config as sc
+m_800 = sc.compute_dock_metrics(800, 600, {"dock_size": 44, "dock_spacing": 6, "dock_position": "bottom"})
+m_1280 = sc.compute_dock_metrics(1280, 800, {"dock_size": 44, "dock_spacing": 6, "dock_position": "left"})
+m_1920 = sc.compute_dock_metrics(1920, 1080, {"dock_size": 44, "dock_spacing": 6, "dock_position": "invalid"})
+assert m_800["icon_size"] < m_1280["icon_size"] <= m_1920["icon_size"], f"Dock scaling wrong: {m_800}, {m_1280}, {m_1920}"
+assert m_1280["position"] == "left" and m_1920["position"] == "bottom"
+assert anim.effective_profile({"animation_level": "off"})["enabled"] is False
+assert anim.effective_profile({"animation_level": "reduced"})["mode"] == "light"
+assert anim.effective_profile({"animation_level": "normal", "animation_quality": "auto"})["enabled"] is True
+assert anim.effective_profile({"animation_level": "smooth"})["mode"] == "full"
+mag_44 = anim.dock_icon_targets(1, 3, {"animation_level": "smooth", "dock_magnification": True}, base_size=44)
+assert mag_44[1][0] > 44 and mag_44[0][0] >= 44
+for xml_p in (
+    ROOT / "packages/sanos-desktop/usr/share/sanos/defaults/labwc/rc.xml",
+    ROOT / "packages/sanos-desktop/usr/share/sanos/defaults/openbox/rc.xml",
+):
+    _ET.parse(xml_p)
+for css_p in (
+    ROOT / "packages/sanos-branding/usr/share/themes/SanOS-Dark/gtk-3.0/gtk.css",
+    ROOT / "packages/sanos-branding/usr/share/themes/SanOS-Light/gtk-3.0/gtk.css",
+):
+    ctext = css_p.read_text(encoding="utf-8")
+    assert ".sanos-menubar" in ctext and ".sanos-dock" in ctext and ".sanos-cc-panel" in ctext
+    assert "button.titlebutton.close" in ctext and "menubar" in ctext
+shell_src = (ROOT / "packages/sanos-desktop/usr/bin/sanos-shell").read_text(encoding="utf-8")
+settings_src = (ROOT / "packages/sanos-settings/usr/bin/sanos-settings").read_text(encoding="utf-8")
+files_src2 = (ROOT / "packages/sanos-files/usr/bin/sanos-files").read_text(encoding="utf-8")
+assert "build_macos_dock" in shell_src and "_build_classic_taskbar" in shell_src and "--classic" in shell_src
+assert "def _page_dock" in settings_src and "desktop_layout" in settings_src
+assert 'getattr(self, "special_mode", None) == "recent"' in files_src2 and "Favorites" in files_src2
+print(f"[PASS] SanOS 1.8 macOS desktop checks (800x600={m_800['icon_size']}px, 1280x800={m_1280['icon_size']}px, 1920x1080={m_1920['icon_size']}px, 4 animation levels, XML, CSS, Classic recovery)")
+
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")
     raise SystemExit(1)

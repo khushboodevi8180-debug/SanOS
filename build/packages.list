@@ -102,6 +102,7 @@ libgtk-3-0
 libgtk-layer-shell0
 papirus-icon-theme
 adwaita-icon-theme
+librsvg2-common
 fonts-inter
 fonts-noto-core
 fonts-dejavu-core

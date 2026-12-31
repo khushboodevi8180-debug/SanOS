@@ -174,6 +174,7 @@ class FileTab(Gtk.Box):
             self.app.notify_error(f"Cannot open folder: {path}")
             return
         self.current_path = path.resolve()
+        self.special_mode = None
         self.search_query = ""
         if push_history:
             self.history = self.history[: self.hist_idx + 1]
@@ -202,7 +203,39 @@ class FileTab(Gtk.Box):
         q = self.search_query.strip().lower()
         entries = []
         try:
-            if q:
+            if getattr(self, "special_mode", None) == "recent":
+                import xml.etree.ElementTree as ET
+                xbel = Path.home() / ".local/share/recently-used.xbel"
+                if xbel.exists():
+                    try:
+                        tree = ET.parse(xbel)
+                        for bm in reversed(tree.getroot().findall("bookmark")):
+                            href = bm.attrib.get("href", "")
+                            if href.startswith("file://"):
+                                p = Path(urllib.parse.unquote(href[7:]))
+                                if p.exists() and p.is_file() and p not in entries:
+                                    entries.append(p)
+                            if len(entries) >= 80:
+                                break
+                    except Exception:
+                        pass
+                if len(entries) < 40:
+                    cands = []
+                    for sub in ("Documents", "Downloads", "Pictures", "Desktop", "Music", "Videos"):
+                        d = Path.home() / sub
+                        if d.exists():
+                            for p in d.iterdir():
+                                if p.is_file() and not p.name.startswith(".") and not p.name.endswith(".desktop"):
+                                    cands.append(p)
+                    cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                    for p in cands:
+                        if p not in entries:
+                            entries.append(p)
+                        if len(entries) >= 60:
+                            break
+                if q:
+                    entries = [p for p in entries if q in p.name.lower()]
+            elif q:
                 for dirpath, dirnames, filenames in os.walk(self.current_path):
                     if not self.show_hidden:
                         dirnames[:] = [d for d in dirnames if not d.startswith(".")]
@@ -224,7 +257,8 @@ class FileTab(Gtk.Box):
             self.app.set_status(f"Error: {exc}")
             return
 
-        entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
+        if getattr(self, "special_mode", None) != "recent":
+            entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
         for p in entries:
             try:
                 st = p.lstat()
@@ -235,7 +269,8 @@ class FileTab(Gtk.Box):
                 self.store.append([icon_for_path(p), p.name, size_str, type_str, mtime, str(p), is_dir])
             except Exception:
                 continue
-        self.app.set_status(f"{len(entries)} items · {self.current_path}")
+        loc = "Recent Files" if getattr(self, "special_mode", None) == "recent" else str(self.current_path)
+        self.app.set_status(f"{len(entries)} items · {loc}")
 
     def selected_paths(self) -> list[Path]:
         if getattr(self, "view_mode", "list") == "grid":
@@ -447,6 +482,27 @@ class SanOSFilesWindow(Gtk.Window):
 
     def _populate_sidebar(self):
         home = Path.home()
+        fav_hdr = Gtk.ListBoxRow()
+        fav_hdr.set_selectable(False)
+        fl = Gtk.Label(xalign=0)
+        fl.set_markup("<small><b>Favorites</b></small>")
+        fl.set_margin_top(6)
+        fl.set_margin_start(8)
+        fav_hdr.add(fl)
+        self.sidebar.add(fav_hdr)
+
+        rec_row = Gtk.ListBoxRow()
+        rec_row.special_mode = "recent"
+        rhb = Gtk.Box(spacing=8)
+        rhb.set_margin_start(8)
+        rhb.set_margin_end(8)
+        rhb.set_margin_top(5)
+        rhb.set_margin_bottom(5)
+        rhb.pack_start(Gtk.Image.new_from_icon_name("document-open-recent", Gtk.IconSize.MENU), False, False, 0)
+        rhb.pack_start(Gtk.Label(label="Recent", xalign=0), True, True, 0)
+        rec_row.add(rhb)
+        self.sidebar.add(rec_row)
+
         places = [
             ("Home", "user-home", home),
             ("Desktop", "user-desktop", home / "Desktop"),
@@ -496,9 +552,20 @@ class SanOSFilesWindow(Gtk.Window):
         self.sidebar.add(row)
 
     def _on_sidebar_row(self, lb, row):
+        if getattr(row, "special_mode", None) == "recent":
+            tab = self.cur_tab()
+            tab.special_mode = "recent"
+            tab.search_query = ""
+            tab.refresh()
+            self.path_entry.set_text("Recent Files")
+            tab.tab_label.set_text("Recent")
+            self.set_title("Recent — SanOS Files")
+            return
         p = getattr(row, "target_path", None)
         if p:
-            self.cur_tab().navigate(p)
+            tab = self.cur_tab()
+            tab.special_mode = None
+            tab.navigate(p)
 
     def add_tab(self, path: Path):
         tab = FileTab(self, path)

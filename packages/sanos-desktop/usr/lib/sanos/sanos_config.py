@@ -14,11 +14,16 @@ STATE_DIR = Path.home() / ".local" / "state" / "sanos"
 
 DEFAULTS = {
     "theme": "dark",  # "dark" | "light" | "auto"
+    "desktop_layout": "macos",  # "macos" (default) | "classic" (recovery fallback)
     "accent": "#3b82f6",
     "wallpaper": "/usr/share/backgrounds/sanos/sanos-dark.png",
+    "dynamic_wallpaper": False,
+    "dynamic_wallpaper_minutes": 15,
+    "night_light": False,
     "performance_mode": "balanced",  # "power-saver" | "balanced" | "performance"
     "reduced_effects": False,
     "reduced_motion": False,
+    "animation_level": "normal",  # "off" | "reduced" | "normal" | "smooth"
     "animation_quality": "auto",  # "auto" | "full" | "light" | "off"
     "animations": True,
     "macos_animations": True,
@@ -27,6 +32,10 @@ DEFAULTS = {
     "boot_animation": True,
     "shutdown_animation": True,
     "dock_magnification": True,
+    "dock_position": "bottom",  # "bottom" | "left" | "right"
+    "dock_size": 44,  # 32..68 px
+    "dock_spacing": 6,  # 2..14 px
+    "dock_autohide": False,
     "transparency": True,
     "top_panel": True,
     "taskbar_height": 48,
@@ -43,17 +52,48 @@ DEFAULTS = {
     "favorite_apps": [],
     "recent_apps": [],
     "pinned_apps": [
-        "sanos-files.desktop",
         "firefox-esr.desktop",
-        "sanos-settings.desktop",
+        "sanos-files.desktop",
         "sanos-store.desktop",
+        "sanos-settings.desktop",
         "xfce4-terminal.desktop",
-        "mousepad.desktop",
         "galculator.desktop",
         "sanos-screenshot.desktop",
     ],
     "lock_timeout_min": 10,
 }
+
+
+def compute_dock_metrics(screen_w: int, screen_h: int, cfg: dict | None = None) -> dict:
+    """Compute proportional Dock & Menu Bar dimensions across 800x600 .. 1920x1080+."""
+    if cfg is None:
+        cfg = load_config()
+    base = max(32, min(68, int(cfg.get("dock_size", 44) or 44)))
+    spacing = max(2, min(14, int(cfg.get("dock_spacing", 6) or 6)))
+    # Scale gently for small VM resolutions (800x600 / 1024x768)
+    min_dim = min(max(600, screen_w), max(480, screen_h))
+    if min_dim <= 620:
+        scale = 0.78
+    elif min_dim <= 780:
+        scale = 0.90
+    elif screen_w >= 1920:
+        scale = 1.08
+    else:
+        scale = 1.0
+    icon_size = max(28, min(68, int(round(base * scale))))
+    dock_pad = max(4, int(round(6 * scale)))
+    bar_h = 26 if min_dim <= 620 else 28
+    pos = str(cfg.get("dock_position", "bottom")).lower()
+    if pos not in ("bottom", "left", "right"):
+        pos = "bottom"
+    return {
+        "icon_size": icon_size,
+        "spacing": max(2, int(round(spacing * scale))),
+        "padding": dock_pad,
+        "bar_height": bar_h,
+        "position": pos,
+        "scale": scale,
+    }
 
 
 def resolve_theme(cfg: dict | None = None) -> str:
@@ -115,6 +155,7 @@ def sync_gtk_settings(cfg: dict) -> None:
         and not cfg.get("reduced_effects", False)
         and not cfg.get("reduced_motion", False)
         and cfg.get("animation_quality", "auto") != "off"
+        and str(cfg.get("animation_level", "normal")).lower() != "off"
     ) else 0
 
     gtk3_dir = Path.home() / ".config" / "gtk-3.0"
@@ -126,7 +167,7 @@ def sync_gtk_settings(cfg: dict) -> None:
         "gtk-font-name=Inter 10\n"
         f"gtk-application-prefer-dark-theme={prefer_dark}\n"
         f"gtk-enable-animations={anim}\n"
-        "gtk-decoration-layout=menu:minimize,maximize,close\n"
+        "gtk-decoration-layout=close,minimize,maximize:menu\n"
     )
     (gtk3_dir / "settings.ini").write_text(ini, encoding="utf-8")
 

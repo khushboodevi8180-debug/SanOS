@@ -1,8 +1,9 @@
 Package: sanos-branding
-Version: 1.2.0
+Version: 1.3.0
 Section: misc
 Priority: optional
 Architecture: all
+Depends: librsvg2-common
 Maintainer: SanOS Team <dev@sanos.local>
 Description: Original SanOS visual identity, themes, wallpapers, icons, and sounds
  Includes original SanOS prism emblem logo, Fluent-inspired Light and Dark GTK3

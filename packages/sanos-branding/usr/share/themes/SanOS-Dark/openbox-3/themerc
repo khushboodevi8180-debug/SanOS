@@ -8,21 +8,24 @@ padding.height: 7
 window.handle.width: 4
 window.client.padding.width: 0
 window.client.padding.height: 0
-window.label.text.justify: left
-window.cornerRadius: 8
+window.label.text.justify: center
+window.cornerRadius: 12
 
 window.active.title.bg: flat solid
-window.active.title.bg.color: #202020
+window.active.title.bg.color: #232327
 window.active.label.bg: parentrelative
 window.active.label.text.color: #f1f5f9
 window.active.button.unpressed.bg: parentrelative
-window.active.button.unpressed.image.color: #cbd5e1
+window.active.button.unpressed.image.color: #94a3b8
+window.active.button.close.unpressed.bg: parentrelative
+window.active.button.close.hover.bg: parentrelative
+window.active.button.iconify.unpressed.bg: parentrelative
+window.active.button.iconify.hover.bg: parentrelative
+window.active.button.max.unpressed.bg: parentrelative
+window.active.button.max.hover.bg: parentrelative
 window.active.button.hover.bg: flat solid
-window.active.button.hover.bg.color: #334155
+window.active.button.hover.bg.color: #3a3a40
 window.active.button.hover.image.color: #ffffff
-window.active.button.close.hover.bg: flat solid
-window.active.button.close.hover.bg.color: #e11d48
-window.active.button.close.hover.image.color: #ffffff
 
 window.inactive.title.bg: flat solid
 window.inactive.title.bg.color: #1a1a1a

@@ -316,4 +316,156 @@ entry, menuitem, row, notebook tab {
     padding: 10px 16px;
 }
 
+/* ===== SanOS 1.8 macOS-Inspired Desktop Shell ===== */
+menubar, .menubar {
+    background-color: @sanos_bg;
+    color: @sanos_fg;
+    border-bottom: 1px solid @sanos_border;
+    padding: 1px 4px;
+}
+
+.sanos-menubar {
+    background-color: rgba(24, 26, 32, 0.78);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    color: #f4f4f6;
+    font-size: 12px;
+}
+
+.sanos-menubar.opaque {
+    background-color: #1b1d22;
+}
+
+.sanos-menubar button {
+    padding: 2px 8px;
+    min-height: 20px;
+    border-radius: 5px;
+    font-size: 12px;
+}
+
+.sanos-dock {
+    background-color: rgba(28, 30, 38, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 18px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.sanos-dock.opaque {
+    background-color: #22242c;
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+.sanos-dock-btn {
+    background-color: transparent;
+    border: none;
+    border-radius: 12px;
+    padding: 4px;
+    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sanos-dock-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.sanos-dock-dot {
+    min-width: 5px;
+    min-height: 5px;
+    border-radius: 50%;
+    background-color: #e2e8f0;
+    margin-top: 2px;
+}
+
+.sanos-dock-dot-off {
+    min-width: 5px;
+    min-height: 5px;
+    background-color: transparent;
+    margin-top: 2px;
+}
+
+.sanos-dock-sep {
+    background-color: rgba(255, 255, 255, 0.22);
+    min-width: 1px;
+    margin: 6px 4px;
+}
+
+.sanos-cc-panel {
+    background-color: rgba(34, 36, 44, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 16px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
+}
+
+.sanos-cc-panel.opaque {
+    background-color: #23252d;
+}
+
+.sanos-cc-tile {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+.sanos-cc-tile:checked,
+.sanos-cc-tile.active {
+    background-color: @sanos_accent;
+    border-color: rgba(255, 255, 255, 0.20);
+    color: #ffffff;
+}
+
+.sanos-launchpad {
+    background-color: rgba(24, 26, 34, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 18px;
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58);
+}
+
+.sanos-launchpad.opaque {
+    background-color: #1f212a;
+}
+
+.sanos-menubar button:focus,
+.sanos-menubar button:active {
+    background-color: rgba(255, 255, 255, 0.16);
+    outline: none;
+    box-shadow: none;
+}
+
+/* GTK3 CSD macOS traffic-light titlebar buttons */
+headerbar button.titlebutton.close {
+    background-color: #ff5f57;
+    color: transparent;
+    min-width: 12px;
+    min-height: 12px;
+    border-radius: 50%;
+    padding: 0;
+    margin: 0 3px;
+    border: none;
+}
+headerbar button.titlebutton.minimize {
+    background-color: #febc2e;
+    color: transparent;
+    min-width: 12px;
+    min-height: 12px;
+    border-radius: 50%;
+    padding: 0;
+    margin: 0 3px;
+    border: none;
+}
+headerbar button.titlebutton.maximize {
+    background-color: #28c840;
+    color: transparent;
+    min-width: 12px;
+    min-height: 12px;
+    border-radius: 50%;
+    padding: 0;
+    margin: 0 3px;
+    border: none;
+}
+headerbar:hover button.titlebutton.close,
+headerbar:hover button.titlebutton.minimize,
+headerbar:hover button.titlebutton.maximize {
+    color: rgba(0, 0, 0, 0.65);
+}
+
+
 

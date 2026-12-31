@@ -39,6 +39,7 @@ for mp in proc sys dev dev/pts; do
 done
 
 sudo chroot "$CHROOT" sh -c 'DEBIAN_FRONTEND=noninteractive dpkg -i /var/cache/sanos-debs/*.deb' || true
+sudo chroot "$CHROOT" apt-get update -qq
 sudo chroot "$CHROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-install-recommends
 for spkg in sanos-branding sanos-desktop sanos-files sanos-settings sanos-store sanos-installer sanos-centres sanos-meta; do
   STATUS=$(sudo chroot "$CHROOT" dpkg-query -W -f='${Status}' "$spkg" 2>/dev/null || echo "missing")
@@ -99,6 +100,22 @@ if [ -d "$CHROOT/usr/share/plymouth/themes/sanos" ]; then
   sudo chroot "$CHROOT" plymouth-set-default-theme sanos >/dev/null 2>&1 || true
 fi
 
+# Ensure librsvg2-common (gdk-pixbuf SVG loader) is present so GTK3 renders all SVG & symbolic icons cleanly
+if ! sudo chroot "$CHROOT" dpkg -s librsvg2-common >/dev/null 2>&1; then
+  sudo chroot "$CHROOT" apt-get update -qq
+  sudo chroot "$CHROOT" apt-get install -y --no-install-recommends librsvg2-common
+fi
+sudo chroot "$CHROOT" /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache >/dev/null 2>&1 || true
+
+# Fix Papirus icon theme fallback: Debian installs Adwaita (not breeze-dark/breeze),
+# so without this every symbolic icon falls back to gray squares.
+for _tdir in "$CHROOT/usr/share/icons/Papirus-Dark" "$CHROOT/usr/share/icons/Papirus-Light"; do
+  if [ -f "$_tdir/index.theme" ]; then
+    sudo sed -i 's/^Inherits=.*/Inherits=Adwaita,AdwaitaLegacy,hicolor/' "$_tdir/index.theme"
+    sudo chroot "$CHROOT" gtk-update-icon-cache -f "/usr/share/icons/$(basename "$_tdir")" >/dev/null 2>&1 || true
+  fi
+done
+
 # Refresh icon cache, MIME database (.apk association), desktop database, and initramfs
 sudo chroot "$CHROOT" gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
 sudo chroot "$CHROOT" update-mime-database /usr/share/mime >/dev/null 2>&1 || true
@@ -138,17 +155,17 @@ terminal_output gfxterm
 search --no-floppy --set=root --file /live/filesystem.squashfs
 set theme=/boot/grub/themes/sanos/theme.txt
 
-menuentry "Try SanOS (Preview) / Install SanOS 1.7.2 (Wayland)" {
+menuentry "Try SanOS (Preview) / Install SanOS 1.8 (Wayland)" {
     linux /live/vmlinuz boot=live components quiet splash noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
     initrd /live/initrd
 }
 
-menuentry "Try SanOS (Preview) / Install SanOS 1.7.2 (X11 Safe Graphics)" {
+menuentry "Try SanOS (Preview) / Install SanOS 1.8 (X11 Safe Graphics)" {
     linux /live/vmlinuz boot=live components nomodeset xforcevesa noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=x11
     initrd /live/initrd
 }
 
-menuentry "SanOS 1.7.2 (Verbose Diagnostic Boot / Serial)" {
+menuentry "SanOS 1.8 (Verbose Diagnostic Boot / Serial)" {
     linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
     initrd /live/initrd
 }

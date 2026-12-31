@@ -47,11 +47,14 @@ sys.path.insert(0, "/usr/lib/sanos")
 from sanos_config import (
     NOTIF_HISTORY_FILE,
     STATE_DIR,
+    WALLPAPERS,
     apply_gtk_theme,
+    compute_dock_metrics,
     is_wayland,
     launch_app,
     load_config,
     play_sound,
+    resolve_theme,
     save_config,
 )
 from sanos_anim import (
@@ -61,6 +64,61 @@ from sanos_anim import (
     fade_out_window,
 )
 import sanos_focus
+
+
+def get_bluetooth_state() -> tuple[bool, bool]:
+    """Return (controller_available, powered_on) honestly from BlueZ."""
+    if not shutil.which("bluetoothctl"):
+        return False, False
+    try:
+        r = subprocess.run(["bluetoothctl", "show"], capture_output=True, text=True, timeout=2)
+        if r.returncode != 0 or "No default controller" in (r.stdout + r.stderr):
+            return False, False
+        powered = "Powered: yes" in r.stdout
+        return True, powered
+    except Exception:
+        return False, False
+
+
+def get_night_light_tool() -> str | None:
+    for tool in ("wlsunset", "gammastep", "redshift"):
+        if shutil.which(tool):
+            return tool
+    return None
+
+
+def get_active_app_name(fallback: str = "Finder") -> str:
+    """Detect focused window class on X11 via xprop/xdotool; fallback cleanly on Wayland."""
+    if not is_wayland() and shutil.which("xdotool"):
+        try:
+            wid = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True, timeout=1).stdout.strip()
+            if wid:
+                cls = subprocess.run(["xdotool", "getwindowclassname", wid], capture_output=True, text=True, timeout=1).stdout.strip()
+                if cls and cls.lower() not in ("sanos-shell", "desktop"):
+                    return cls[:22]
+        except Exception:
+            pass
+    return fallback
+
+
+def cover_scale_pixbuf(wp_path: str, target_w: int, target_h: int) -> GdkPixbuf.Pixbuf | None:
+    """Scale wallpaper preserving aspect ratio (center-crop cover) for any resolution."""
+    try:
+        pb = GdkPixbuf.Pixbuf.new_from_file(wp_path)
+        sw, sh = pb.get_width(), pb.get_height()
+        if sw <= 0 or sh <= 0 or target_w <= 0 or target_h <= 0:
+            return None
+        scale = max(target_w / sw, target_h / sh)
+        nw, nh = max(target_w, int(round(sw * scale))), max(target_h, int(round(sh * scale)))
+        scaled = pb.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+        ox = max(0, (nw - target_w) // 2)
+        oy = max(0, (nh - target_h) // 2)
+        return scaled.new_subpixbuf(ox, oy, target_w, target_h)
+    except Exception:
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file_at_scale(wp_path, target_w, target_h, False)
+        except Exception:
+            return None
 
 
 def use_layer_shell() -> bool:
@@ -271,7 +329,16 @@ def get_running_x11_classes() -> set[str]:
     return classes
 
 
-def setup_popup_window(win: Gtk.Window, anchor_right: bool = False, width: int = 560, height: int = 540, bottom_margin: int = 56):
+def setup_popup_window(
+    win: Gtk.Window,
+    anchor_right: bool = False,
+    width: int = 560,
+    height: int = 540,
+    bottom_margin: int = 56,
+    anchor_top: bool = False,
+    top_margin: int = 34,
+    center_screen: bool = False,
+):
     win.set_decorated(False)
     win.set_skip_taskbar_hint(True)
     win.set_skip_pager_hint(True)
@@ -281,27 +348,48 @@ def setup_popup_window(win: Gtk.Window, anchor_right: bool = False, width: int =
     visual = screen.get_rgba_visual()
     if visual:
         win.set_visual(visual)
+    disp = Gdk.Display.get_default()
+    mon = disp.get_primary_monitor() or disp.get_monitor(0)
+    geo = mon.get_geometry()
+    width = min(width, max(280, geo.width - 24))
+    height = min(height, max(240, geo.height - 64))
     win.set_default_size(width, height)
     if use_layer_shell():
         GtkLayerShell.init_for_window(win)
         GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
         GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.ON_DEMAND)
-        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
-        GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, bottom_margin)
-        if anchor_right:
-            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
-            GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, 12)
-        else:
-            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, False)
+        if center_screen:
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, False)
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, False)
             GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.LEFT, False)
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, False)
+        elif anchor_top:
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_margin(win, GtkLayerShell.Edge.TOP, top_margin)
+            if anchor_right:
+                GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+                GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, 10)
+        else:
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
+            GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, bottom_margin)
+            if anchor_right:
+                GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+                GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, 12)
+            else:
+                GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, False)
+                GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.LEFT, False)
     else:
         win.set_type_hint(Gdk.WindowTypeHint.DIALOG)
-        disp = Gdk.Display.get_default()
-        mon = disp.get_primary_monitor() or disp.get_monitor(0)
-        geo = mon.get_geometry()
-        x = (geo.x + geo.width - width - 12) if anchor_right else (geo.x + (geo.width - width) // 2)
-        y = geo.y + geo.height - height - bottom_margin
-        win.move(x, max(geo.y + 8, y))
+        if center_screen:
+            x = geo.x + (geo.width - width) // 2
+            y = geo.y + (geo.height - height) // 2
+        elif anchor_top:
+            x = (geo.x + geo.width - width - 10) if anchor_right else (geo.x + (geo.width - width) // 2)
+            y = geo.y + top_margin
+        else:
+            x = (geo.x + geo.width - width - 12) if anchor_right else (geo.x + (geo.width - width) // 2)
+            y = geo.y + geo.height - height - bottom_margin
+        win.move(max(geo.x + 4, x), max(geo.y + 4, y))
 
 
 class NotificationServer:
@@ -385,8 +473,9 @@ class NotificationServer:
 
 
 class SanOSShell:
-    def __init__(self):
+    def __init__(self, force_classic: bool = False):
         self.cfg = load_config()
+        self.force_classic = force_classic
         apply_gtk_theme(self.cfg)
         self.apps = scan_applications()
         self.apps_by_id = {a["id"]: a for a in self.apps}
@@ -399,7 +488,12 @@ class SanOSShell:
         self.taskbar_win = None
         self.topbar_win = None
         self.active_app_ids = set()
+        self.active_app_name = "Files"
         self.unread_notifs = False
+        self._wp_idx = 0
+        self._wp_last_rotate = datetime.datetime.now().timestamp()
+        self._reload_timer = None
+        self._dock_autohide_timer = None
 
         self.notif_server = NotificationServer(self._on_notification)
 
@@ -408,18 +502,55 @@ class SanOSShell:
         signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(self.reload))
         signal.signal(signal.SIGUSR2, lambda *_: GLib.idle_add(self._handle_ipc_cmd))
 
+        # Auto-respond to VM/display resolution changes cleanly
+        scr = Gdk.Screen.get_default()
+        if scr is not None:
+            scr.connect("size-changed", lambda *_: self._schedule_reload())
+            scr.connect("monitors-changed", lambda *_: self._schedule_reload())
+
         self.build_desktop()
-        if self.cfg.get("top_panel", True):
+        if self._is_macos_layout() or self.cfg.get("top_panel", True):
             self.build_topbar()
         self.build_taskbar()
 
         GLib.timeout_add_seconds(1, self._update_clock)
         GLib.timeout_add_seconds(5, self._update_tray_status)
+        GLib.timeout_add_seconds(30, self._maybe_rotate_wallpaper)
         self._update_clock()
         self._update_tray_status()
 
         if self.cfg.get("sounds_enabled", True):
             GLib.timeout_add(400, lambda: (play_sound("startup"), False)[1])
+
+    def _is_macos_layout(self) -> bool:
+        if self.force_classic:
+            return False
+        return str(self.cfg.get("desktop_layout", "macos")).lower() != "classic"
+
+    def _schedule_reload(self):
+        if self._reload_timer:
+            GLib.source_remove(self._reload_timer)
+        self._reload_timer = GLib.timeout_add(250, self._debounced_reload)
+
+    def _debounced_reload(self):
+        self._reload_timer = None
+        self.reload()
+        return False
+
+    def _maybe_rotate_wallpaper(self) -> bool:
+        if not self.cfg.get("dynamic_wallpaper", False):
+            return True
+        interval_s = max(60, int(self.cfg.get("dynamic_wallpaper_minutes", 15) or 15) * 60)
+        now = datetime.datetime.now().timestamp()
+        if now - self._wp_last_rotate >= interval_s and WALLPAPERS:
+            self._wp_last_rotate = now
+            self._wp_idx = (self._wp_idx + 1) % len(WALLPAPERS)
+            self.cfg["wallpaper"] = WALLPAPERS[self._wp_idx][1]
+            save_config(self.cfg)
+            if self.desktop_win:
+                self.desktop_win.destroy()
+                self.build_desktop()
+        return True
 
     def _handle_ipc_cmd(self):
         cmd_file = STATE_DIR / "shell.cmd"
@@ -510,14 +641,90 @@ class SanOSShell:
         menu.show_all()
         menu.popup_at_pointer(event)
 
+    def _bar_height(self) -> int:
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        return compute_dock_metrics(geo.width, geo.height, self.cfg)["bar_height"]
+
+    def _popup_menu(self, anchor_btn: Gtk.Widget, items: list):
+        menu = Gtk.Menu()
+        for entry in items:
+            if entry is None or entry[0] is None:
+                menu.append(Gtk.SeparatorMenuItem())
+            elif isinstance(entry[1], list):
+                mi = Gtk.MenuItem(label=entry[0])
+                sub = Gtk.Menu()
+                for sl, scb in entry[1]:
+                    if sl is None:
+                        sub.append(Gtk.SeparatorMenuItem())
+                    else:
+                        smi = Gtk.MenuItem(label=sl)
+                        smi.connect("activate", lambda *_, f=scb: f())
+                        sub.append(smi)
+                mi.set_submenu(sub)
+                menu.append(mi)
+            else:
+                mi = Gtk.MenuItem(label=entry[0])
+                mi.connect("activate", lambda *_, f=entry[1]: f())
+                menu.append(mi)
+        menu.show_all()
+        menu.popup_at_widget(anchor_btn, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def _set_dock_pos(self, pos: str):
+        self.cfg["dock_position"] = pos
+        save_config(self.cfg)
+        self.reload()
+
+    def _set_desktop_layout(self, layout: str):
+        self.cfg["desktop_layout"] = layout
+        save_config(self.cfg)
+        self.force_classic = (layout == "classic")
+        self.reload()
+
+    def _toggle_dark_mode(self):
+        new_dark = resolve_theme(self.cfg) != "dark"
+        self.cfg["theme"] = "dark" if new_dark else "light"
+        self.cfg["wallpaper"] = (
+            "/usr/share/backgrounds/sanos/sanos-dark.png"
+            if new_dark
+            else "/usr/share/backgrounds/sanos/sanos-light.png"
+        )
+        save_config(self.cfg)
+        self.reload()
+
+    def _toggle_night_light(self) -> tuple[bool, str]:
+        tool = get_night_light_tool()
+        if not tool:
+            return False, "Unavailable"
+        cur = bool(self.cfg.get("night_light", False))
+        new_state = not cur
+        self.cfg["night_light"] = new_state
+        save_config(self.cfg)
+        if new_state:
+            if tool == "wlsunset":
+                subprocess.Popen(["wlsunset", "-T", "4500", "-t", "3800"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif tool == "gammastep":
+                subprocess.Popen(["gammastep", "-O", "4200"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.Popen(["redshift", "-P", "-O", "4200"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(["pkill", "-x", tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, ("On" if new_state else "Off")
+
     def build_topbar(self):
+        macos = self._is_macos_layout()
+        bar_h = self._bar_height()
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        win.set_title("SanOS Top Panel")
+        win.set_title("SanOS Menu Bar" if macos else "SanOS Top Panel")
         win.set_decorated(False)
         win.set_skip_taskbar_hint(True)
         win.set_skip_pager_hint(True)
         win.set_app_paintable(True)
-        win.get_style_context().add_class("sanos-topbar")
+        visual = win.get_screen().get_rgba_visual()
+        if visual:
+            win.set_visual(visual)
+        win.get_style_context().add_class("sanos-menubar" if macos else "sanos-topbar")
         if self.cfg.get("reduced_effects") or not self.cfg.get("transparency", True):
             win.get_style_context().add_class("opaque")
 
@@ -532,43 +739,199 @@ class SanOSShell:
             win.set_type_hint(Gdk.WindowTypeHint.DOCK)
             mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
             geom = mon.get_geometry()
-            win.set_default_size(geom.width, 28)
+            win.set_default_size(geom.width, bar_h)
+            win.set_size_request(geom.width, bar_h)
             win.move(geom.x, geom.y)
 
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bar.set_margin_start(10)
-        bar.set_margin_end(10)
-        bar.set_size_request(-1, 28)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4 if macos else 8)
+        bar.set_margin_start(8)
+        bar.set_margin_end(8)
+        bar.set_size_request(-1, bar_h)
         win.add(bar)
 
+        # Left side: SanOS Logo Menu
         logo_b = Gtk.Button()
+        logo_b.set_tooltip_text("SanOS Menu")
         logo_b.get_style_context().add_class("flat")
-        lhb = Gtk.Box(spacing=6)
+        lhb = Gtk.Box(spacing=5)
         lhb.pack_start(make_icon("sanos-logo", 15), False, False, 0)
-        ll = Gtk.Label()
-        ll.set_markup("<b>SanOS</b>")
-        lhb.pack_start(ll, False, False, 0)
+        if not macos:
+            ll = Gtk.Label()
+            ll.set_markup("<b>SanOS</b>")
+            lhb.pack_start(ll, False, False, 0)
         logo_b.add(lhb)
-        logo_b.connect("clicked", lambda *_: self.toggle_start_menu())
+        if macos:
+            recent_items = [
+                (rf.name[:32], lambda p=rf: launch_app(f'xdg-open "{p}"'))
+                for rf in load_recent_files(6)
+            ] or [("No recent items", lambda: None)]
+            logo_b.connect("clicked", lambda b: self._popup_menu(b, [
+                ("About This SanOS", lambda: launch_app("sanos-settings about")),
+                (None, None),
+                ("System Settings...", lambda: launch_app("sanos-settings")),
+                ("App Store...", lambda: launch_app("sanos-store")),
+                ("Update Center...", lambda: launch_app("sanos-updates")),
+                ("Dock Preferences...", lambda: launch_app("sanos-settings dock")),
+                (None, None),
+                ("Recent Items", recent_items),
+                (None, None),
+                ("Workspaces (Mission Control)", lambda: launch_app("sanos-mission-control")),
+                ("System Monitor...", lambda: launch_app("lxtask")),
+                (None, None),
+                ("Lock Screen", lambda: launch_app("sanos-lock")),
+                ("Sleep", lambda: launch_app("systemctl suspend")),
+                ("Log Out...", lambda: launch_app("loginctl terminate-user $USER")),
+                ("Restart...", lambda: launch_app("systemctl reboot")),
+                ("Shut Down...", lambda: launch_app("systemctl poweroff")),
+            ]))
+        else:
+            logo_b.connect("clicked", lambda *_: self.toggle_start_menu())
         bar.pack_start(logo_b, False, False, 0)
 
-        for lbl, cmd in (("Files", "sanos-files"), ("Store", "sanos-store"), ("Settings", "sanos-settings"), ("Workspaces", "sanos-mission-control")):
-            tb = Gtk.Button(label=lbl)
-            tb.get_style_context().add_class("flat")
-            tb.connect("clicked", lambda *_, c=cmd: launch_app(c))
-            bar.pack_start(tb, False, False, 0)
+        if macos:
+            self.active_app_lbl = Gtk.Label()
+            self.active_app_lbl.set_markup(f"<b>{GLib.markup_escape_text(self.active_app_name)}</b>")
+            self.active_app_lbl.set_margin_start(4)
+            self.active_app_lbl.set_margin_end(6)
+            bar.pack_start(self.active_app_lbl, False, False, 0)
 
-        srch_b = Gtk.Button()
-        srch_b.set_tooltip_text("Unified Search (Win+S)")
-        srch_b.get_style_context().add_class("flat")
-        srch_b.add(make_icon("system-search-symbolic", 14))
-        srch_b.connect("clicked", lambda *_: self.toggle_start_menu(focus_search=True))
-        bar.pack_end(srch_b, False, False, 0)
+            home = Path.home()
+            menus = [
+                ("File", [
+                    ("New Folder on Desktop", self._create_desktop_folder),
+                    ("New File on Desktop", self._create_desktop_file),
+                    (None, None),
+                    ("Open Home", lambda: launch_app(f'sanos-files "{home}"')),
+                    ("Open Downloads", lambda: launch_app(f'sanos-files "{home / "Downloads"}"')),
+                    ("Open Documents", lambda: launch_app(f'sanos-files "{home / "Documents"}"')),
+                    ("Open File Manager", lambda: launch_app("sanos-files")),
+                    ("Open Terminal", lambda: launch_app("xfce4-terminal")),
+                    (None, None),
+                    ("Run Command...", lambda: launch_app("sanos-run")),
+                    ("Close Overlays", self.close_popups),
+                ]),
+                ("Edit", [
+                    ("Clipboard History (Win+V)", lambda: launch_app("sanos-clipboard")),
+                    (None, None),
+                    ("Screenshot Selection", lambda: launch_app("sanos-screenshot")),
+                    ("Keyboard Shortcuts...", lambda: launch_app("sanos-settings shortcuts")),
+                ]),
+                ("View", [
+                    ("Toggle Dark / Light Mode", self._toggle_dark_mode),
+                    ("Toggle Desktop Icons", lambda: (self.cfg.__setitem__("show_desktop_icons", not self.cfg.get("show_desktop_icons", True)), save_config(self.cfg), self.reload())),
+                    ("Toggle Dynamic Wallpaper", lambda: (self.cfg.__setitem__("dynamic_wallpaper", not self.cfg.get("dynamic_wallpaper", False)), save_config(self.cfg))),
+                    (None, None),
+                    ("Dock Position", [
+                        ("Bottom", lambda: self._set_dock_pos("bottom")),
+                        ("Left", lambda: self._set_dock_pos("left")),
+                        ("Right", lambda: self._set_dock_pos("right")),
+                    ]),
+                    ("Desktop Layout", [
+                        ("macOS-Inspired (Default)", lambda: self._set_desktop_layout("macos")),
+                        ("Classic Taskbar (Recovery)", lambda: self._set_desktop_layout("classic")),
+                    ]),
+                    (None, None),
+                    ("Refresh Desktop", self.reload),
+                ]),
+                ("Window", [
+                    ("Mission Control / Workspaces", lambda: launch_app("sanos-mission-control")),
+                    ("Widgets & Telemetry", lambda: launch_app("sanos-widgets")),
+                    ("Show Desktop", self.close_popups),
+                    (None, None),
+                    ("Display Settings...", lambda: launch_app("sanos-settings display")),
+                ]),
+                ("Help", [
+                    ("System Health Assistant", lambda: launch_app("sanos-health")),
+                    ("Driver Centre", lambda: launch_app("sanos-drivers")),
+                    ("Recovery Centre", lambda: launch_app("sanos-recovery")),
+                    ("Backup Centre", lambda: launch_app("sanos-backup")),
+                    ("Privacy Dashboard", lambda: launch_app("sanos-privacy")),
+                    (None, None),
+                    ("About SanOS", lambda: launch_app("sanos-settings about")),
+                ]),
+            ]
+            for mlabel, mitems in menus:
+                mb = Gtk.Button(label=mlabel)
+                mb.get_style_context().add_class("flat")
+                mb.connect("clicked", lambda b, its=mitems: self._popup_menu(b, its))
+                bar.pack_start(mb, False, False, 0)
 
-        ctrl_b = Gtk.Button(label="Control Center")
-        ctrl_b.get_style_context().add_class("flat")
-        ctrl_b.connect("clicked", lambda *_: self.toggle_quick_settings())
-        bar.pack_end(ctrl_b, False, False, 0)
+            # Right side status items (packed right-to-left)
+            self.topbar_clock_btn = Gtk.Button()
+            self.topbar_clock_btn.set_tooltip_text("Notification Center & Calendar")
+            self.topbar_clock_btn.get_style_context().add_class("flat")
+            self.topbar_clock_lbl = Gtk.Label()
+            self.topbar_clock_btn.add(self.topbar_clock_lbl)
+            self.topbar_clock_btn.connect("clicked", lambda *_: self.toggle_notif_center())
+            bar.pack_end(self.topbar_clock_btn, False, False, 0)
+
+            notif_b = Gtk.Button()
+            notif_b.set_tooltip_text("Notification Center & Focus")
+            notif_b.get_style_context().add_class("flat")
+            self.topbar_bell_icon = Gtk.Image.new_from_icon_name("preferences-system-notifications-symbolic", Gtk.IconSize.MENU)
+            notif_b.add(self.topbar_bell_icon)
+            notif_b.connect("clicked", lambda *_: self.toggle_notif_center())
+            bar.pack_end(notif_b, False, False, 0)
+
+            self.topbar_cc_btn = Gtk.Button()
+            self.topbar_cc_btn.set_tooltip_text("Control Center")
+            self.topbar_cc_btn.get_style_context().add_class("flat")
+            self.topbar_cc_btn.add(make_icon("open-menu-symbolic", 15))
+            self.topbar_cc_btn.connect("clicked", lambda *_: self.toggle_quick_settings())
+            bar.pack_end(self.topbar_cc_btn, False, False, 0)
+
+            srch_b = Gtk.Button()
+            srch_b.set_tooltip_text("Universal Search & Launchpad (Win+S)")
+            srch_b.get_style_context().add_class("flat")
+            srch_b.add(make_icon("system-search-symbolic", 14))
+            srch_b.connect("clicked", lambda *_: self.toggle_start_menu(focus_search=True))
+            bar.pack_end(srch_b, False, False, 0)
+
+            self.topbar_bat_lbl = Gtk.Label()
+            self.topbar_bat_lbl.set_no_show_all(True)
+            bar.pack_end(self.topbar_bat_lbl, False, False, 2)
+
+            self.topbar_vol_btn = Gtk.Button()
+            self.topbar_vol_btn.set_tooltip_text("Sound Volume")
+            self.topbar_vol_btn.get_style_context().add_class("flat")
+            self.topbar_vol_icon = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.MENU)
+            self.topbar_vol_btn.add(self.topbar_vol_icon)
+            self.topbar_vol_btn.connect("clicked", lambda *_: self.toggle_quick_settings())
+            bar.pack_end(self.topbar_vol_btn, False, False, 0)
+
+            self.topbar_bt_btn = Gtk.Button()
+            self.topbar_bt_btn.set_tooltip_text("Bluetooth")
+            self.topbar_bt_btn.get_style_context().add_class("flat")
+            self.topbar_bt_icon = Gtk.Image.new_from_icon_name("bluetooth-active-symbolic", Gtk.IconSize.MENU)
+            self.topbar_bt_btn.add(self.topbar_bt_icon)
+            self.topbar_bt_btn.connect("clicked", lambda *_: launch_app("sanos-settings bluetooth"))
+            bar.pack_end(self.topbar_bt_btn, False, False, 0)
+
+            self.topbar_net_btn = Gtk.Button()
+            self.topbar_net_btn.set_tooltip_text("Network / Wi-Fi")
+            self.topbar_net_btn.get_style_context().add_class("flat")
+            self.topbar_net_icon = Gtk.Image.new_from_icon_name("network-wireless-symbolic", Gtk.IconSize.MENU)
+            self.topbar_net_btn.add(self.topbar_net_icon)
+            self.topbar_net_btn.connect("clicked", lambda *_: launch_app("sanos-settings network"))
+            bar.pack_end(self.topbar_net_btn, False, False, 0)
+        else:
+            for lbl, cmd in (("Files", "sanos-files"), ("Store", "sanos-store"), ("Settings", "sanos-settings"), ("Workspaces", "sanos-mission-control")):
+                tb = Gtk.Button(label=lbl)
+                tb.get_style_context().add_class("flat")
+                tb.connect("clicked", lambda *_, c=cmd: launch_app(c))
+                bar.pack_start(tb, False, False, 0)
+
+            srch_b = Gtk.Button()
+            srch_b.set_tooltip_text("Unified Search (Win+S)")
+            srch_b.get_style_context().add_class("flat")
+            srch_b.add(make_icon("system-search-symbolic", 14))
+            srch_b.connect("clicked", lambda *_: self.toggle_start_menu(focus_search=True))
+            bar.pack_end(srch_b, False, False, 0)
+
+            ctrl_b = Gtk.Button(label="Control Center")
+            ctrl_b.get_style_context().add_class("flat")
+            ctrl_b.connect("clicked", lambda *_: self.toggle_quick_settings())
+            bar.pack_end(ctrl_b, False, False, 0)
 
         win.show_all()
         self.topbar_win = win
@@ -584,11 +947,14 @@ class SanOSShell:
         if self.topbar_win:
             self.topbar_win.destroy()
             self.topbar_win = None
-        if self.cfg.get("top_panel", True):
+        if self._is_macos_layout() or self.cfg.get("top_panel", True):
             self.build_topbar()
         if self.taskbar_win:
             self.taskbar_win.destroy()
-            self.build_taskbar()
+            self.taskbar_win = None
+        self.build_taskbar()
+        self._update_clock()
+        self._update_tray_status()
         self.close_popups()
 
     def close_popups(self):
@@ -634,10 +1000,7 @@ class SanOSShell:
                 wp_path = str(minimal)
         wp_pixbuf = None
         if os.path.exists(wp_path):
-            try:
-                wp_pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(wp_path, geo.width, geo.height, False)
-            except Exception:
-                pass
+            wp_pixbuf = cover_scale_pixbuf(wp_path, geo.width, geo.height)
         img = Gtk.Image.new_from_pixbuf(wp_pixbuf) if wp_pixbuf else Gtk.Image()
         overlay.add(img)
 
@@ -647,16 +1010,19 @@ class SanOSShell:
         ev.connect("button-press-event", self._on_desktop_click)
 
         if self.cfg.get("show_desktop_icons", True):
+            metrics = compute_dock_metrics(geo.width, geo.height, self.cfg)
             flow = Gtk.FlowBox()
             flow.set_orientation(Gtk.Orientation.VERTICAL)
             flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
             flow.set_halign(Gtk.Align.START)
             flow.set_valign(Gtk.Align.START)
-            flow.set_margin_top(44)
-            flow.set_margin_start(20)
+            flow.set_margin_top(metrics["bar_height"] + 16)
+            left_m = (metrics["icon_size"] + 34) if (self._is_macos_layout() and metrics["position"] == "left") else 20
+            flow.set_margin_start(left_m)
+            flow.set_margin_bottom(metrics["icon_size"] + 34 if (self._is_macos_layout() and metrics["position"] == "bottom") else 24)
             flow.set_row_spacing(12)
             flow.set_column_spacing(12)
-            flow.set_max_children_per_line(6)
+            flow.set_max_children_per_line(max(3, (geo.height - 150) // 98))
 
             desk_dir = Path.home() / "Desktop"
             desk_dir.mkdir(parents=True, exist_ok=True)
@@ -701,13 +1067,15 @@ class SanOSShell:
             menu = Gtk.Menu()
             entries = [
                 ("New Folder", self._create_desktop_folder),
+                ("New File", self._create_desktop_file),
+                ("Refresh", self.reload),
+                (None, None),
                 ("Open Terminal Here", lambda: launch_app(f'xfce4-terminal --working-directory="{Path.home() / "Desktop"}"')),
                 ("Open File Manager", lambda: launch_app("sanos-files")),
                 (None, None),
-                ("Personalize", lambda: launch_app("sanos-settings personalization")),
                 ("Display Settings", lambda: launch_app("sanos-settings display")),
-                (None, None),
-                ("Refresh Desktop", self.reload),
+                ("Personalization", lambda: launch_app("sanos-settings personalization")),
+                ("Dock Preferences", lambda: launch_app("sanos-settings dock")),
             ]
             for label, cb in entries:
                 if label is None:
@@ -731,8 +1099,231 @@ class SanOSShell:
         p.mkdir(parents=True, exist_ok=True)
         self.reload()
 
-    # ---------- CENTERED TASKBAR ----------
+    def _create_desktop_file(self):
+        desk = Path.home() / "Desktop"
+        desk.mkdir(parents=True, exist_ok=True)
+        p = desk / "New File.txt"
+        i = 1
+        while p.exists():
+            i += 1
+            p = desk / f"New File {i}.txt"
+        p.write_text("", encoding="utf-8")
+        self.reload()
+
+    # ---------- MACOS FLOATING DOCK / CLASSIC TASKBAR ----------
     def build_taskbar(self):
+        if self._is_macos_layout():
+            self.build_macos_dock()
+            return
+        self._build_classic_taskbar()
+
+    def _reorder_pin(self, src_id: str, dst_id: str):
+        pins = list(self.cfg.get("pinned_apps", []))
+        if src_id in pins and dst_id in pins and src_id != dst_id:
+            pins.remove(src_id)
+            idx = pins.index(dst_id)
+            pins.insert(idx, src_id)
+            self.cfg["pinned_apps"] = pins
+            save_config(self.cfg)
+            self.reload()
+
+    def _dock_bg_menu(self, event):
+        menu = Gtk.Menu()
+        def add(lbl, cb):
+            mi = Gtk.MenuItem(label=lbl)
+            mi.connect("activate", lambda *_: cb())
+            menu.append(mi)
+        add("Dock Position: Bottom", lambda: self._set_dock_pos("bottom"))
+        add("Dock Position: Left", lambda: self._set_dock_pos("left"))
+        add("Dock Position: Right", lambda: self._set_dock_pos("right"))
+        menu.append(Gtk.SeparatorMenuItem())
+        ah = bool(self.cfg.get("dock_autohide", False))
+        add("Disable Auto-Hide" if ah else "Enable Auto-Hide", lambda: (self.cfg.__setitem__("dock_autohide", not ah), save_config(self.cfg), self.reload()))
+        mg = bool(self.cfg.get("dock_magnification", True))
+        add("Disable Magnification" if mg else "Enable Magnification", lambda: (self.cfg.__setitem__("dock_magnification", not mg), save_config(self.cfg), self.reload()))
+        menu.append(Gtk.SeparatorMenuItem())
+        add("Switch to Classic Taskbar (Recovery)", lambda: self._set_desktop_layout("classic"))
+        add("Dock Preferences...", lambda: launch_app("sanos-settings dock"))
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def _trash_is_nonempty(self) -> bool:
+        tdir = Path.home() / ".local/share/Trash/files"
+        try:
+            return tdir.exists() and any(tdir.iterdir())
+        except Exception:
+            return False
+
+    def build_macos_dock(self):
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        m = compute_dock_metrics(geo.width, geo.height, self.cfg)
+        pos = m["position"]
+        vertical = pos in ("left", "right")
+        icon_sz = m["icon_size"]
+        spacing = m["spacing"]
+        pad = m["padding"]
+        autohide = bool(self.cfg.get("dock_autohide", False))
+
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_title("SanOS Dock")
+        win.set_decorated(False)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
+        win.set_keep_above(True)
+        win.set_app_paintable(True)
+        visual = win.get_screen().get_rgba_visual()
+        if visual:
+            win.set_visual(visual)
+
+        if use_layer_shell():
+            GtkLayerShell.init_for_window(win)
+            GtkLayerShell.set_layer(win, GtkLayerShell.Layer.TOP)
+            if not autohide:
+                GtkLayerShell.auto_exclusive_zone_enable(win)
+            edge_map = {
+                "bottom": GtkLayerShell.Edge.BOTTOM,
+                "left": GtkLayerShell.Edge.LEFT,
+                "right": GtkLayerShell.Edge.RIGHT,
+            }
+            GtkLayerShell.set_anchor(win, edge_map[pos], True)
+            GtkLayerShell.set_margin(win, edge_map[pos], 6 if not autohide else 2)
+        else:
+            win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+
+        outer = Gtk.EventBox()
+        outer.set_visible_window(False)
+        outer.connect("button-press-event", lambda _w, e: (self._dock_bg_menu(e), True)[1] if e.button == 3 else False)
+        win.add(outer)
+
+        pill = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
+            spacing=spacing,
+        )
+        pill.get_style_context().add_class("sanos-dock")
+        if self.cfg.get("reduced_effects") or not self.cfg.get("transparency", True):
+            pill.get_style_context().add_class("opaque")
+        pill.set_margin_start(pad)
+        pill.set_margin_end(pad)
+        pill.set_margin_top(pad)
+        pill.set_margin_bottom(pad)
+        outer.add(pill)
+
+        # Launchpad button
+        lp_btn = Gtk.Button()
+        lp_btn.set_tooltip_text("Launchpad & Search (Win+S)")
+        lp_btn.get_style_context().add_class("flat")
+        lp_btn.get_style_context().add_class("sanos-dock-btn")
+        lp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        lp_box.set_halign(Gtk.Align.CENTER)
+        lp_box.pack_start(make_icon("sanos-logo", icon_sz), False, False, 0)
+        lp_dot = Gtk.Box()
+        lp_dot.get_style_context().add_class("sanos-dock-dot-off")
+        lp_dot.set_halign(Gtk.Align.CENTER)
+        lp_box.pack_start(lp_dot, False, False, 0)
+        lp_btn.add(lp_box)
+        lp_btn.connect("clicked", lambda *_: self.toggle_start_menu())
+        pill.pack_start(lp_btn, False, False, 0)
+
+        sep1 = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL if vertical else Gtk.Orientation.VERTICAL)
+        sep1.get_style_context().add_class("sanos-dock-sep")
+        pill.pack_start(sep1, False, False, 1)
+
+        # Pinned applications with drag-and-drop reorder, magnification & running dot
+        self._dock_entries = []
+        self._dock_base_size = icon_sz
+        self._dock_dots = {}
+        dnd_target = [Gtk.TargetEntry.new("text/x-sanos-dock-id", Gtk.TargetFlags.SAME_APP, 0)]
+        running_x11 = get_running_x11_classes()
+
+        for idx, app_id in enumerate(self.cfg.get("pinned_apps", [])):
+            app = self.apps_by_id.get(app_id)
+            if not app:
+                continue
+            b = Gtk.Button()
+            b.set_tooltip_text(app["name"])
+            b.get_style_context().add_class("flat")
+            b.get_style_context().add_class("sanos-dock-btn")
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            vb.set_halign(Gtk.Align.CENTER)
+            icon_img = make_icon(app["icon"], icon_sz)
+            vb.pack_start(icon_img, False, False, 0)
+            is_running = (app_id in self.active_app_ids) or any(
+                app_id.replace(".desktop", "").lower() in cls for cls in running_x11
+            )
+            dot = Gtk.Box()
+            dot.get_style_context().add_class("sanos-dock-dot" if is_running else "sanos-dock-dot-off")
+            dot.set_halign(Gtk.Align.CENTER)
+            vb.pack_start(dot, False, False, 0)
+            self._dock_dots[app_id] = dot
+            b.add(vb)
+            self._dock_entries.append((b, icon_img, app["icon"]))
+
+            # Drag & drop reorder
+            b.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, dnd_target, Gdk.DragAction.MOVE)
+            b.drag_dest_set(Gtk.DestDefaults.ALL, dnd_target, Gdk.DragAction.MOVE)
+            b.connect("drag-data-get", lambda _w, _c, data, _i, _t, aid=app_id: data.set_text(aid, -1))
+            b.connect("drag-data-received", lambda _w, _c, _x, _y, data, _i, _t, dst=app_id: self._reorder_pin(data.get_text(), dst) if data.get_text() else None)
+
+            b.connect("enter-notify-event", lambda _w, _e, i=idx: self._magnify_dock(i))
+            b.connect("leave-notify-event", lambda _w, _e: self._magnify_dock(-1))
+            b.connect("button-press-event", lambda _w, e, a=app: (self._app_context_menu(a, e), True)[1] if e.button == 3 else False)
+            b.connect("clicked", lambda btn, a=app: self._bounce_and_launch(btn, a))
+            pill.pack_start(b, False, False, 0)
+
+        sep2 = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL if vertical else Gtk.Orientation.VERTICAL)
+        sep2.get_style_context().add_class("sanos-dock-sep")
+        pill.pack_start(sep2, False, False, 1)
+
+        # Trash icon
+        trash_dir = Path.home() / ".local/share/Trash/files"
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        trash_b = Gtk.Button()
+        trash_b.set_tooltip_text("Trash")
+        trash_b.get_style_context().add_class("flat")
+        trash_b.get_style_context().add_class("sanos-dock-btn")
+        tr_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        tr_box.set_halign(Gtk.Align.CENTER)
+        tr_box.pack_start(make_icon("user-trash-full" if self._trash_is_nonempty() else "user-trash", icon_sz), False, False, 0)
+        tr_dot = Gtk.Box()
+        tr_dot.get_style_context().add_class("sanos-dock-dot-off")
+        tr_dot.set_halign(Gtk.Align.CENTER)
+        tr_box.pack_start(tr_dot, False, False, 0)
+        trash_b.add(tr_box)
+        trash_b.connect("clicked", lambda *_: launch_app(f'sanos-files "{trash_dir}"'))
+        pill.pack_start(trash_b, False, False, 0)
+
+        # Auto-hide behavior (reveals on pointer enter / tap)
+        if autohide:
+            pill.set_opacity(0.08)
+            def _show_dock(*_):
+                if self._dock_autohide_timer:
+                    GLib.source_remove(self._dock_autohide_timer)
+                    self._dock_autohide_timer = None
+                pill.set_opacity(1.0)
+                return False
+            def _hide_dock_later(*_):
+                if self._dock_autohide_timer:
+                    GLib.source_remove(self._dock_autohide_timer)
+                self._dock_autohide_timer = GLib.timeout_add(650, lambda: (pill.set_opacity(0.08), setattr(self, "_dock_autohide_timer", None), False)[2])
+                return False
+            outer.connect("enter-notify-event", _show_dock)
+            outer.connect("leave-notify-event", _hide_dock_later)
+
+        win.show_all()
+        if not use_layer_shell():
+            def _recenter(_w, alloc):
+                if pos == "bottom":
+                    win.move(geo.x + max(0, (geo.width - alloc.width) // 2), geo.y + geo.height - alloc.height - 6)
+                elif pos == "left":
+                    win.move(geo.x + 6, geo.y + max(m["bar_height"] + 6, (geo.height - alloc.height) // 2))
+                else:
+                    win.move(geo.x + geo.width - alloc.width - 6, geo.y + max(m["bar_height"] + 6, (geo.height - alloc.height) // 2))
+            win.connect("size-allocate", _recenter)
+        self.taskbar_win = win
+
+    def _build_classic_taskbar(self):
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         win.set_title("SanOS Taskbar")
         win.set_decorated(False)
@@ -896,12 +1487,24 @@ class SanOSShell:
 
     def _launch_tracked(self, app: dict):
         self.active_app_ids.add(app["id"])
+        self.active_app_name = app["name"][:22]
+        if hasattr(self, "active_app_lbl") and self.active_app_lbl is not None:
+            try:
+                self.active_app_lbl.set_markup(f"<b>{GLib.markup_escape_text(self.active_app_name)}</b>")
+            except Exception:
+                pass
+        dots = getattr(self, "_dock_dots", {})
+        if app["id"] in dots:
+            ctx = dots[app["id"]].get_style_context()
+            ctx.remove_class("sanos-dock-dot-off")
+            ctx.add_class("sanos-dock-dot")
         self.close_popups()
         launch_app(app["exec"])
 
     def _magnify_dock(self, active_idx: int):
         """Hardware-aware restrained dock hover magnification."""
-        animate_dock_magnification(getattr(self, "_dock_entries", []), active_idx, self.cfg)
+        base = getattr(self, "_dock_base_size", 44 if self._is_macos_layout() else 24)
+        animate_dock_magnification(getattr(self, "_dock_entries", []), active_idx, self.cfg, base_size=base)
         return False
 
     def _bounce_and_launch(self, btn: Gtk.Button, app: dict):
@@ -915,29 +1518,61 @@ class SanOSShell:
     def _update_clock(self) -> bool:
         now = datetime.datetime.now()
         fmt = "%H:%M" if self.cfg.get("clock_24h", False) else "%I:%M %p"
-        if hasattr(self, "time_lbl"):
-            self.time_lbl.set_markup(f'<span size="small" weight="bold">{now.strftime(fmt)}</span>')
-            self.date_lbl.set_markup(f'<span size="x-small">{now.strftime("%b %d, %Y")}</span>')
+        if self._is_macos_layout() and hasattr(self, "topbar_clock_lbl"):
+            try:
+                self.topbar_clock_lbl.set_markup(f'<span size="small">{now.strftime("%a %b %d  " + fmt)}</span>')
+            except Exception:
+                pass
+        if hasattr(self, "time_lbl") and self.time_lbl is not None:
+            try:
+                self.time_lbl.set_markup(f'<span size="small" weight="bold">{now.strftime(fmt)}</span>')
+                self.date_lbl.set_markup(f'<span size="x-small">{now.strftime("%b %d, %Y")}</span>')
+            except Exception:
+                pass
         return True
 
     def _update_tray_status(self) -> bool:
         try:
             connected, conn_name = get_network_state()
-            self.net_icon.set_from_icon_name(
-                "network-wireless-symbolic" if connected else "network-offline-symbolic",
-                Gtk.IconSize.MENU,
-            )
-            self.tray_btn.set_tooltip_text(f"Quick Settings · {conn_name}")
+            net_ico = "network-wireless-symbolic" if connected else "network-offline-symbolic"
+            bt_avail, bt_on = get_bluetooth_state()
             cap, charging = get_battery_status()
-            if cap is not None:
-                state = " CHG" if charging else ""
-                self.bat_lbl.set_text(f"{cap}%{state}")
-                self.bat_lbl.show()
-            else:
-                self.bat_lbl.hide()
-            mode = self.cfg.get("performance_mode", "balanced")
-            badge_map = {"power-saver": "Eco", "balanced": "", "performance": "Perf"}
-            self.mode_badge.set_text(badge_map.get(mode, ""))
+            if self._is_macos_layout() and hasattr(self, "topbar_net_icon"):
+                self.topbar_net_icon.set_from_icon_name(net_ico, Gtk.IconSize.MENU)
+                self.topbar_net_btn.set_tooltip_text(f"Network · {conn_name}")
+                if bt_avail:
+                    self.topbar_bt_icon.set_from_icon_name(
+                        "bluetooth-active-symbolic" if bt_on else "bluetooth-disabled-symbolic",
+                        Gtk.IconSize.MENU,
+                    )
+                    self.topbar_bt_btn.set_tooltip_text("Bluetooth: On" if bt_on else "Bluetooth: Off")
+                    self.topbar_bt_btn.set_opacity(1.0 if bt_on else 0.6)
+                else:
+                    self.topbar_bt_icon.set_from_icon_name("bluetooth-disabled-symbolic", Gtk.IconSize.MENU)
+                    self.topbar_bt_btn.set_tooltip_text("Bluetooth: Unavailable (no adapter detected)")
+                    self.topbar_bt_btn.set_opacity(0.45)
+                if cap is not None:
+                    self.topbar_bat_lbl.set_markup(f'<span size="small">{cap}%{" CHG" if charging else ""}</span>')
+                    self.topbar_bat_lbl.show()
+                else:
+                    self.topbar_bat_lbl.hide()
+                if hasattr(self, "active_app_lbl") and self.active_app_lbl is not None:
+                    detected = get_active_app_name(self.active_app_name)
+                    if detected:
+                        self.active_app_name = detected
+                        self.active_app_lbl.set_markup(f"<b>{GLib.markup_escape_text(self.active_app_name)}</b>")
+            if hasattr(self, "net_icon") and self.net_icon is not None:
+                self.net_icon.set_from_icon_name(net_ico, Gtk.IconSize.MENU)
+                self.tray_btn.set_tooltip_text(f"Quick Settings · {conn_name}")
+                if cap is not None:
+                    state = " CHG" if charging else ""
+                    self.bat_lbl.set_text(f"{cap}%{state}")
+                    self.bat_lbl.show()
+                else:
+                    self.bat_lbl.hide()
+                mode = self.cfg.get("performance_mode", "balanced")
+                badge_map = {"power-saver": "Eco", "balanced": "", "performance": "Perf"}
+                self.mode_badge.set_text(badge_map.get(mode, ""))
         except Exception:
             pass
         return True
@@ -950,15 +1585,27 @@ class SanOSShell:
             return
         self.close_popups()
 
+        macos = self._is_macos_layout()
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        setup_popup_window(win, anchor_right=False, width=580, height=560)
+        if macos:
+            lp_w = min(820, max(540, int(geo.width * 0.72)))
+            lp_h = min(620, max(440, int(geo.height * 0.74)))
+            setup_popup_window(win, anchor_right=False, width=lp_w, height=lp_h, center_screen=True)
+        else:
+            setup_popup_window(win, anchor_right=False, width=580, height=560)
         win.connect("key-press-event", lambda w, e: self.close_popups() if e.keyval == Gdk.KEY_Escape else False)
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        panel.get_style_context().add_class("sanos-start-panel")
+        panel.get_style_context().add_class("sanos-launchpad" if macos else "sanos-start-panel")
         if self.cfg.get("reduced_effects") or not self.cfg.get("transparency", True):
             panel.get_style_context().add_class("opaque")
-        panel.set_border_width(18)
+        panel.set_border_width(22 if macos else 18)
+        if macos:
+            panel.set_size_request(lp_w, lp_h)
         win.add(panel)
 
         # Search bar
@@ -983,10 +1630,12 @@ class SanOSShell:
         pinned_page.pack_start(hdr, False, False, 0)
 
         grid = Gtk.FlowBox()
-        grid.set_max_children_per_line(5)
+        grid.set_min_children_per_line(5 if macos else 4)
+        grid.set_max_children_per_line(6 if macos else 5)
+        grid.set_homogeneous(True)
         grid.set_selection_mode(Gtk.SelectionMode.NONE)
-        grid.set_row_spacing(8)
-        grid.set_column_spacing(8)
+        grid.set_row_spacing(10)
+        grid.set_column_spacing(10)
         for app_id in self.cfg.get("pinned_apps", []):
             app = self.apps_by_id.get(app_id)
             if not app:
@@ -1276,63 +1925,147 @@ class SanOSShell:
         btn.connect("clicked", show_power)
         return btn
 
-    # ---------- QUICK SETTINGS ----------
+    # ---------- CONTROL CENTER / QUICK SETTINGS ----------
     def toggle_quick_settings(self):
         if self.quick_win:
             self.quick_win.destroy()
             self.quick_win = None
             return
         self.close_popups()
+        macos = self._is_macos_layout()
+        bar_h = self._bar_height()
 
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        setup_popup_window(win, anchor_right=True, width=360, height=390)
+        if macos:
+            setup_popup_window(win, anchor_right=True, anchor_top=True, top_margin=bar_h + 6, width=360, height=455)
+        else:
+            setup_popup_window(win, anchor_right=True, width=360, height=420)
         win.connect("key-press-event", lambda w, e: self.close_popups() if e.keyval == Gdk.KEY_Escape else False)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.get_style_context().add_class("sanos-start-panel")
+        box.get_style_context().add_class("sanos-cc-panel" if macos else "sanos-start-panel")
+        if self.cfg.get("reduced_effects") or not self.cfg.get("transparency", True):
+            box.get_style_context().add_class("opaque")
         box.set_border_width(16)
         win.add(box)
 
+        hdr = Gtk.Box(spacing=6)
         title = Gtk.Label(xalign=0)
-        title.set_markup("<b>Quick Settings</b>")
-        box.pack_start(title, False, False, 0)
+        title.set_markup("<b>Control Center</b>" if macos else "<b>Quick Settings</b>")
+        hdr.pack_start(title, True, True, 0)
+        if macos:
+            nt_b = Gtk.Button(label="Notifications")
+            nt_b.get_style_context().add_class("flat")
+            nt_b.connect("clicked", lambda *_: self.toggle_notif_center())
+            hdr.pack_end(nt_b, False, False, 0)
+        box.pack_start(hdr, False, False, 0)
 
         grid = Gtk.Grid(row_spacing=8, column_spacing=8, column_homogeneous=True)
         connected, conn_name = get_network_state()
-        wifi_btn = Gtk.ToggleButton(label=f"Wi-Fi\n{conn_name[:12]}")
+        wifi_btn = Gtk.ToggleButton()
+        wifi_btn.get_style_context().add_class("sanos-cc-tile")
+        wifi_lbl = Gtk.Label(label=f"Wi-Fi\n{conn_name[:14]}", justify=Gtk.Justification.CENTER)
+        wifi_btn.add(wifi_lbl)
         wifi_btn.set_active(connected)
+        wifi_btn.set_sensitive(shutil.which("nmcli") is not None)
         wifi_btn.connect("toggled", lambda b: subprocess.Popen(
             ["nmcli", "radio", "wifi", "on" if b.get_active() else "off"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         grid.attach(wifi_btn, 0, 0, 1, 1)
 
-        bt_btn = Gtk.Button(label="Bluetooth\nSettings")
-        bt_btn.connect("clicked", lambda *_: (self.close_popups(), launch_app("sanos-settings bluetooth")))
+        bt_avail, bt_on = get_bluetooth_state()
+        bt_btn = Gtk.ToggleButton()
+        bt_btn.get_style_context().add_class("sanos-cc-tile")
+        if bt_avail:
+            bt_btn.add(Gtk.Label(label=f"Bluetooth\n{'On' if bt_on else 'Off'}", justify=Gtk.Justification.CENTER))
+            bt_btn.set_active(bt_on)
+            bt_btn.connect("toggled", lambda b: subprocess.Popen(
+                ["bluetoothctl", "power", "on" if b.get_active() else "off"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        else:
+            bt_btn.add(Gtk.Label(label="Bluetooth\nUnavailable", justify=Gtk.Justification.CENTER))
+            bt_btn.set_sensitive(False)
+            bt_btn.set_tooltip_text("No Bluetooth controller detected on this system")
         grid.attach(bt_btn, 1, 0, 1, 1)
 
-        dark_btn = Gtk.ToggleButton(label="Dark Mode")
-        dark_btn.set_active(self.cfg.get("theme", "dark") == "dark")
-
-        def on_dark(b):
-            self.cfg["theme"] = "dark" if b.get_active() else "light"
-            self.cfg["wallpaper"] = (
-                "/usr/share/backgrounds/sanos/sanos-dark.png"
-                if b.get_active()
-                else "/usr/share/backgrounds/sanos/sanos-light.png"
-            )
-            save_config(self.cfg)
-
-        dark_btn.connect("toggled", on_dark)
+        is_dark = resolve_theme(self.cfg) == "dark"
+        dark_btn = Gtk.ToggleButton()
+        dark_btn.get_style_context().add_class("sanos-cc-tile")
+        dark_btn.add(Gtk.Label(label=f"Appearance\n{'Dark' if is_dark else 'Light'}", justify=Gtk.Justification.CENTER))
+        dark_btn.set_active(is_dark)
+        dark_btn.connect("toggled", lambda _b: self._toggle_dark_mode())
         grid.attach(dark_btn, 0, 1, 1, 1)
 
-        snap_btn = Gtk.Button(label="Screenshot")
+        nl_tool = get_night_light_tool()
+        nl_btn = Gtk.ToggleButton()
+        nl_btn.get_style_context().add_class("sanos-cc-tile")
+        if nl_tool:
+            nl_on = bool(self.cfg.get("night_light", False))
+            nl_btn.add(Gtk.Label(label=f"Night Light\n{'On' if nl_on else 'Off'}", justify=Gtk.Justification.CENTER))
+            nl_btn.set_active(nl_on)
+            nl_btn.connect("toggled", lambda _b: self._toggle_night_light())
+        else:
+            nl_btn.add(Gtk.Label(label="Night Light\nUnavailable", justify=Gtk.Justification.CENTER))
+            nl_btn.set_sensitive(False)
+            nl_btn.set_tooltip_text("Install wlsunset, gammastep, or redshift to enable Night Light")
+        grid.attach(nl_btn, 1, 1, 1, 1)
+
+        fstate = sanos_focus.load_focus_state()
+        dnd_on = sanos_focus.is_dnd_active(fstate)
+        dnd_btn = Gtk.ToggleButton()
+        dnd_btn.get_style_context().add_class("sanos-cc-tile")
+        dnd_btn.add(Gtk.Label(label=f"Focus / DND\n{'On' if dnd_on else 'Off'}", justify=Gtk.Justification.CENTER))
+        dnd_btn.set_active(dnd_on)
+
+        def _toggle_dnd(b):
+            st = sanos_focus.load_focus_state()
+            st["dnd"] = b.get_active()
+            sanos_focus.save_focus_state(st)
+
+        dnd_btn.connect("toggled", _toggle_dnd)
+        grid.attach(dnd_btn, 0, 2, 1, 1)
+
+        snap_btn = Gtk.Button()
+        snap_btn.get_style_context().add_class("sanos-cc-tile")
+        snap_btn.add(Gtk.Label(label="Screenshot\nCapture", justify=Gtk.Justification.CENTER))
         snap_btn.connect("clicked", lambda *_: (self.close_popups(), launch_app("sanos-screenshot")))
-        grid.attach(snap_btn, 1, 1, 1, 1)
+        grid.attach(snap_btn, 1, 2, 1, 1)
         box.pack_start(grid, False, False, 0)
 
-        # Performance Mode selector
+        # Sound slider
+        vr = Gtk.Box(spacing=8)
+        vr.pack_start(Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        vlbl = Gtk.Label(label="Sound", xalign=0)
+        vlbl.set_width_chars(7)
+        vr.pack_start(vlbl, False, False, 0)
+        vscale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 2)
+        vscale.set_draw_value(True)
+        vscale.set_value(get_volume_percent())
+        vscale.connect("value-changed", lambda s: set_volume_percent(s.get_value()))
+        vr.pack_start(vscale, True, True, 0)
+        box.pack_start(vr, False, False, 0)
+
+        # Brightness slider (honest unavailable state if no backlight)
+        br_val = get_brightness_percent()
+        if br_val is not None:
+            br = Gtk.Box(spacing=8)
+            br.pack_start(Gtk.Image.new_from_icon_name("display-brightness-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            bl = Gtk.Label(label="Display", xalign=0)
+            bl.set_width_chars(7)
+            br.pack_start(bl, False, False, 0)
+            bscale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 5)
+            bscale.set_value(br_val)
+            bscale.connect("value-changed", lambda s: set_brightness_percent(s.get_value()))
+            br.pack_start(bscale, True, True, 0)
+            box.pack_start(br, False, False, 0)
+        else:
+            br_na = Gtk.Label(label="Display brightness: Unavailable (no hardware backlight)", xalign=0)
+            br_na.set_opacity(0.6)
+            box.pack_start(br_na, False, False, 0)
+
+        # Power / Performance Mode selector
         pm_lbl = Gtk.Label(xalign=0)
-        pm_lbl.set_markup("<small><b>Performance Mode</b></small>")
+        pm_lbl.set_markup("<small><b>Power Mode</b></small>")
         box.pack_start(pm_lbl, False, False, 0)
         pm_row = Gtk.Box(spacing=6, homogeneous=True)
         cur_mode = self.cfg.get("performance_mode", "balanced")
@@ -1344,31 +2077,14 @@ class SanOSShell:
             pm_row.pack_start(b, True, True, 0)
         box.pack_start(pm_row, False, False, 0)
 
-        # Volume slider
-        vr = Gtk.Box(spacing=8)
-        vr.pack_start(Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.MENU), False, False, 0)
-        vscale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 2)
-        vscale.set_draw_value(True)
-        vscale.set_value(get_volume_percent())
-        vscale.connect("value-changed", lambda s: set_volume_percent(s.get_value()))
-        vr.pack_start(vscale, True, True, 0)
-        box.pack_start(vr, False, False, 0)
-
-        # Brightness slider (if supported)
-        br_val = get_brightness_percent()
-        if br_val is not None:
-            br = Gtk.Box(spacing=8)
-            br.pack_start(Gtk.Image.new_from_icon_name("display-brightness-symbolic", Gtk.IconSize.MENU), False, False, 0)
-            bscale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 5)
-            bscale.set_value(br_val)
-            bscale.connect("value-changed", lambda s: set_brightness_percent(s.get_value()))
-            br.pack_start(bscale, True, True, 0)
-            box.pack_start(br, False, False, 0)
-
-        # Bottom shortcut
-        foot = Gtk.Box()
+        # Footer shortcuts
+        foot = Gtk.Box(spacing=6)
+        dock_btn = Gtk.Button(label="Dock & Desktop")
+        dock_btn.get_style_context().add_class("flat")
+        dock_btn.connect("clicked", lambda *_: (self.close_popups(), launch_app("sanos-settings dock")))
         sbtn = Gtk.Button(label="All Settings")
         sbtn.connect("clicked", lambda *_: (self.close_popups(), launch_app("sanos-settings")))
+        foot.pack_start(dock_btn, False, False, 0)
         foot.pack_end(sbtn, False, False, 0)
         box.pack_end(foot, False, False, 0)
 
@@ -1386,7 +2102,10 @@ class SanOSShell:
         fstate = sanos_focus.load_focus_state()
 
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        setup_popup_window(win, anchor_right=True, width=380, height=620)
+        if self._is_macos_layout():
+            setup_popup_window(win, anchor_right=True, anchor_top=True, top_margin=self._bar_height() + 6, width=380, height=620)
+        else:
+            setup_popup_window(win, anchor_right=True, width=380, height=620)
         win.connect("key-press-event", lambda w, e: self.close_popups() if e.keyval == Gdk.KEY_Escape else False)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1548,9 +2267,12 @@ class SanOSShell:
             self.toast_win.destroy()
             self.toast_win = None
         win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        setup_popup_window(win, anchor_right=True, width=320, height=96, bottom_margin=62)
+        if self._is_macos_layout():
+            setup_popup_window(win, anchor_right=True, anchor_top=True, top_margin=self._bar_height() + 8, width=320, height=96)
+        else:
+            setup_popup_window(win, anchor_right=True, width=320, height=96, bottom_margin=62)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        card.get_style_context().add_class("sanos-start-panel")
+        card.get_style_context().add_class("sanos-cc-panel" if self._is_macos_layout() else "sanos-start-panel")
         card.set_border_width(12)
         al = Gtk.Label(xalign=0)
         al.set_markup(f"<small>{GLib.markup_escape_text(app)}</small>")
@@ -1578,7 +2300,8 @@ class SanOSShell:
 
 
 def main():
-    shell = SanOSShell()
+    force_classic = "--classic" in sys.argv
+    shell = SanOSShell(force_classic=force_classic)
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
     Gtk.main()

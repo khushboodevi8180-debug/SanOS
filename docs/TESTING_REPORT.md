@@ -77,3 +77,15 @@ Every claim below reflects actual commands executed in this environment.
 - GPU-accelerated `picom` GLX `dual_kawase` blur & 60fps compositing (this cloud VM exposes no `/dev/dri/renderD*` GPU node).
 - Full interactive QEMU disk wipe/install onto a separate virtual disk (safety guard + `--dry-run` verified; recommended on a spare VM before bare-metal use).
 
+## 6. SanOS 1.8 macOS-Inspired Desktop QEMU Verification (2026-12-31)
+
+- **Environment**: `qemu-system-x86_64 -machine q35 -accel tcg,thread=multi -cpu max -smp 4 -m 2048 -vga virtio` (`1280×800`).
+- **ISO Tested**: `output/SanOS-1.0-amd64.iso` (`986 MB`, SHA-256 `bf6b5ed3aca2898e4eb4eae3c6f293f4e88daf2a4151c9f030b4d3c49ab3023e`).
+- **Live Boot & Autologin**: Verified direct boot to `sanos-live` desktop (`TTY_READY` at `75s`) with `SanOS Live Preview` notice and circular red/yellow/green macOS traffic lights; Plymouth splash verified at `1280×800`.
+- **Visual Defects Caught & Fixed During QEMU Testing**:
+  1. Missing `librsvg2-common` caused gray square fallbacks for SVG symbolic icons across Menu Bar, Settings, Files, and Launchpad — fixed (`154 kB`, verified `libpixbufloader_svg.so` in `loaders.cache`) + `Papirus-Dark`/`Papirus-Light` `Inherits=Adwaita,AdwaitaLegacy,hicolor`.
+  2. Square `openbox-3` titlebar buttons — replaced with 12 circular SVG macOS traffic-light assets in `SanOS-Dark` and `SanOS-Light`.
+  3. Narrow Launchpad flowbox & Settings overlapping Dock — widened Launchpad into rounded 5–6 column frosted-glass panel (`border-radius: 18px`) and sized `sanos-settings` to `980×610`.
+- **Verified in Final Screenshots**: Menu Bar symbolic icons (Wi-Fi, Bluetooth-disabled, Volume, Search, Control Center, Bell), all 18 `SanOS Settings` sidebar SVG icons, `SanOS Files` Favorites/Recent & toolbar SVG icons, floating glass Dock, wide rounded Launchpad, and circular red/yellow/green titlebar buttons.
+- **Not Yet Tested Live**: Physical touchscreen gestures, dynamic `wlr-randr` multi-resolution live switching across `800×600`–`1920×1080` (validated by `compute_dock_metrics` unit tests), real-hardware Bluetooth/Night Light/backlight controls, and `quiet splash` + Wayland DRM handoff timing across diverse bare-metal GPUs.
+

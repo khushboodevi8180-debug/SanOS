@@ -4,6 +4,31 @@ All notable changes to **SanOS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags correspond to automated GitHub Actions builds publishing `SanOS-1.0-amd64.iso`, `SanOS-Setup.exe`, and `SHA256SUMS`.
 
+## [1.8.0] - 2026-12-31
+
+### Added
+- **Full-Screen macOS-Inspired Desktop Redesign (`sanos-desktop 1.4.0`)**:
+  - **Translucent Top Menu Bar**: SanOS logo dropdown (`About`, `Settings`, `App Store`, `Update Center`, `Dock Preferences`, `Recent Items`, `Mission Control`, `System Monitor`, power actions), dynamic active app label, working `File`, `Edit`, `View` (Dark/Light, Desktop Icons, Dynamic Wallpaper, Dock Position, Layout Recovery), `Window`, and `Help` menus; right-side Wi-Fi, Bluetooth (honest `Unavailable` when no adapter), Volume, Battery (when present), Search, Control Center, Notification Bell, and Clock/Date.
+  - **Floating Glass Dock**: Rounded floating pill anchored bottom/left/right (`compute_dock_metrics` scaling proportionally across `800×600`..`1920×1080+`), Launchpad button, separator, pinned apps with drag-and-drop reordering, hover magnification (`dock_icon_targets` scaled relative to `base_size`), touch-safe tap launching, running indicator dots, auto-hide toggle, right-click context menu, separator, and Trash.
+  - **Control Center (`toggle_quick_settings`)**: Anchored top-right below the Menu Bar with Wi-Fi, Bluetooth (honest `Unavailable`), Appearance Dark/Light, Night Light (honest `Unavailable` unless `wlsunset`/`gammastep`/`redshift` installed), Focus/DND, Screenshot, Sound slider, Display brightness (honest `Unavailable` without hardware backlight), and Power Mode selector.
+  - **Wide Frosted-Glass Launchpad**: Centered 5–6 column rounded grid (`border-radius: 18px`) with Universal Search, All Apps, Recent Items, User Profile, Settings, and Power menu.
+  - **Dynamic Wallpaper & Desktop Menu**: Aspect-preserving `cover_scale_pixbuf`, optional dynamic wallpaper rotation, and `New File` added to the desktop right-click menu.
+  - **4-Level Animation Setting**: `Off` / `Reduced` / `Normal` / `Smooth` synced with `sanos_anim.py`, `reduced_motion`, and GTK animations.
+  - **Classic Recovery Path Preserved**: Switch back anytime via `Settings → Dock & Desktop → Classic Taskbar (Recovery Fallback)`, Menu Bar `View → Desktop Layout`, or `sanos-shell --classic`.
+- **Dock & Desktop Settings (`sanos-settings 1.4.0`)**: Dedicated `Dock & Desktop` page (`desktop_layout`, `dock_position`, `dock_size` 32–68 px, `dock_spacing` 2–14 px, `dock_autohide`, `dock_magnification`, live reload), Dynamic Wallpaper toggle, Animation Level selector, and `980×610` window sizing clearing the floating Dock at `1280×800`.
+- **Finder-Inspired Sidebar (`sanos-files 1.4.0`)**: Added `Favorites` section with real `Recent` view (`~/.local/share/recently-used.xbel` + recent home files) while preserving all POSIX operations, Tabs, Split, Grid/List, Preview, and Rust `Tools` menu.
+- **Circular macOS Traffic-Light Window Controls (`sanos-branding 1.3.0`)**: Added 12 crisp 16×16 circular SVG button assets (`close`, `iconify`, `max`, `max_toggled` active/inactive/hover) to both `SanOS-Dark/openbox-3/` and `SanOS-Light/openbox-3/`, centered titles, `12px` rounded corners, GTK3 CSD traffic-light CSS, and opaque `menubar` fix.
+
+### Fixed
+- **SVG & Symbolic Icon Rendering Across Entire OS (Root Cause Fix)**: `librsvg2-common` (the `gdk-pixbuf` SVG loader) was absent from the `--no-install-recommends` chroot, causing GTK3 to show gray fallback squares for symbolic SVGs. Added `librsvg2-common` (`154 kB`, LGPL) to `build/packages.list`, `sanos-branding` `Depends:`, and `build/build-iso.sh` with `gdk-pixbuf-query-loaders --update-cache` plus `Papirus-Dark`/`Papirus-Light` fallback set to `Inherits=Adwaita,AdwaitaLegacy,hicolor`.
+
+### Verified
+- `python3 scripts/test-apps.py` (including new Section 12 macOS desktop checks: `800×600`..`1920×1080` Dock scaling, 4 animation levels, XML well-formedness, CSS rules, Classic recovery) and `bash scripts/test-security.sh` (`6/6`): **ALL PASSED**.
+- Live QEMU boot (`q35`, TCG, `virtio-vga`, `2048 MB` RAM, `4` vCPU, `1280×800`): auto-logged in as `sanos-live`, verified Menu Bar SVG icons, all 18 `SanOS Settings` sidebar SVG icons, `SanOS Files` Favorites/Recent & toolbar SVG icons, circular red/yellow/green macOS traffic lights, floating glass Dock, wide rounded Launchpad, and Plymouth splash (`1280×800`).
+- Rebuilt hybrid BIOS + UEFI ISO: `output/SanOS-1.0-amd64.iso` (`986 MB`, SHA-256 `bf6b5ed3aca2898e4eb4eae3c6f293f4e88daf2a4151c9f030b4d3c49ab3023e`).
+
+---
+
 ## [1.7.2] - 2026-12-30
 
 ### Fixed

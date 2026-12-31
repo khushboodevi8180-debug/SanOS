@@ -11,10 +11,10 @@
   </desktops>
   <theme>
     <name>SanOS-Dark</name>
-    <cornerRadius>10</cornerRadius>
+    <cornerRadius>12</cornerRadius>
     <font name="Inter" size="10"/>
     <titlebar>
-      <layout>icon:iconify,max,close</layout>
+      <layout>close,iconify,max:icon</layout>
       <showTitle>yes</showTitle>
     </titlebar>
   </theme>

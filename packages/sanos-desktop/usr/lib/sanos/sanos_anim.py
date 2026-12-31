@@ -59,6 +59,15 @@ def effective_profile(cfg: dict | None = None) -> dict:
     reduced_motion = bool(cfg.get("reduced_motion", False)) or bool(cfg.get("reduced_effects", False))
     power_mode = cfg.get("performance_mode", "balanced")
     requested = cfg.get("animation_quality", "auto")  # auto | full | light | off
+    level = str(cfg.get("animation_level", "")).lower()  # "" | off | reduced | normal | smooth
+    if level == "off":
+        requested = "off"
+    elif level == "reduced":
+        requested = "light"
+    elif level == "normal":
+        requested = "standard" if requested == "auto" else requested
+    elif level == "smooth":
+        requested = "full"
 
     if reduced_motion or power_mode == "power-saver" or requested == "off" or not cfg.get("animations", True):
         return {
@@ -203,28 +212,32 @@ def fade_out_window(win, cfg: dict | None = None, on_done=None) -> None:
     GLib.timeout_add(prof["frame_ms"], _tick)
 
 
-def dock_icon_targets(active_idx: int, total: int, cfg: dict | None = None) -> list[tuple[int, int]]:
+def dock_icon_targets(active_idx: int, total: int, cfg: dict | None = None, base_size: int = 24) -> list[tuple[int, int]]:
     """Compute restrained commercial dock (pixel_size, lift_px) pairs for each icon."""
     prof = effective_profile(cfg)
+    base = max(20, int(base_size))
     if not prof["dock_mag"] or active_idx < 0:
-        return [(24, 0) for _ in range(total)]
+        return [(base, 0) for _ in range(total)]
     is_full = prof["mode"] == "full"
+    b0 = int(round(base * (1.25 if is_full else 1.18)))
+    b1 = int(round(base * (1.13 if is_full else 1.09)))
+    b2 = int(round(base * 1.04))
     out = []
     for i in range(total):
         dist = abs(i - active_idx)
         if dist == 0:
-            out.append((30, 4) if is_full else (28, 3))
+            out.append((b0, 6 if is_full else 4))
         elif dist == 1:
-            out.append((27, 2) if is_full else (26, 1))
+            out.append((b1, 3 if is_full else 2))
         elif dist == 2 and is_full:
-            out.append((25, 1))
+            out.append((b2, 1))
         else:
-            out.append((24, 0))
+            out.append((base, 0))
     return out
 
 
-def animate_dock_magnification(entries: list, active_idx: int, cfg: dict | None = None) -> None:
-    targets = dock_icon_targets(active_idx, len(entries), cfg)
+def animate_dock_magnification(entries: list, active_idx: int, cfg: dict | None = None, base_size: int = 24) -> None:
+    targets = dock_icon_targets(active_idx, len(entries), cfg, base_size=base_size)
     for (btn, img, _name), (size, lift) in zip(entries, targets):
         img.set_pixel_size(size)
         btn.set_margin_bottom(lift)

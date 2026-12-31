@@ -2,7 +2,7 @@
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <theme>
     <name>SanOS-Dark</name>
-    <titleLayout>LIMC</titleLayout>
+    <titleLayout>CIML</titleLayout>
     <keepBorder>yes</keepBorder>
     <animateIconify>yes</animateIconify>
     <font place="ActiveWindow"><name>Inter</name><size>10</size><weight>Bold</weight></font>
