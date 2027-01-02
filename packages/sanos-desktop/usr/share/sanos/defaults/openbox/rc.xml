@@ -24,6 +24,12 @@
     <keybind key="W-Right"><action name="MoveResizeTo"><x>-0</x><y>28</y><width>50%</width><height>95%</height></action></keybind>
     <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
     <keybind key="W-Down"><action name="Iconify"/></keybind>
+    <keybind key="W-S-Up"><action name="Execute"><command>sanos-workspacectl snap top</command></action></keybind>
+    <keybind key="W-S-Down"><action name="Execute"><command>sanos-workspacectl snap bottom</command></action></keybind>
+    <keybind key="W-f"><action name="ToggleFullscreen"/></keybind>
+    <keybind key="W-equal"><action name="Execute"><command>sanos-magnifier --zoom-in</command></action></keybind>
+    <keybind key="W-minus"><action name="Execute"><command>sanos-magnifier --zoom-out</command></action></keybind>
+    <keybind key="W-0"><action name="Execute"><command>sanos-magnifier --reset</command></action></keybind>
     <keybind key="W-C-Left"><action name="GoToDesktop"><to>left</to></action></keybind>
     <keybind key="W-C-Right"><action name="GoToDesktop"><to>right</to></action></keybind>
     <keybind key="W-C-d"><action name="Execute"><command>sanos-workspacectl add</command></action></keybind>

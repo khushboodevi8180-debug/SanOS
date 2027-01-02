@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""SanOS Clock — Digital, Analog, Alarms, Timer, Stopwatch, and World Clock.
+
+100% offline-first native GTK3/Cairo application storing alarms locally in
+~/.local/share/sanos/alarms.json. Zero emojis, crisp SVG icons.
+"""
+
+import datetime
+import json
+import math
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, play_sound
+
+ALARMS_FILE = Path.home() / ".local" / "share" / "sanos" / "alarms.json"
+DEFAULT_ZONES = ["Asia/Kolkata", "UTC", "Europe/London", "America/New_York", "Asia/Tokyo"]
+
+
+def _notify(title: str, body: str) -> None:
+    play_sound("notification")
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "-i", "alarm-symbolic", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _load_alarms() -> list[dict]:
+    try:
+        if ALARMS_FILE.exists():
+            data = json.loads(ALARMS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _save_alarms(rows: list[dict]) -> None:
+    ALARMS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ALARMS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    tmp.replace(ALARMS_FILE)
+
+
+class ClockApp(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS Clock")
+        self.set_default_size(640, 480)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("preferences-system-time")
+        apply_gtk_theme()
+
+        self.fmt_24h = False
+        self.alarms = _load_alarms()
+        self._last_alarm_min = ""
+
+        # Timer state
+        self.timer_rem = 0
+        self.timer_running = False
+
+        # Stopwatch state
+        self.sw_running = False
+        self.sw_start = 0.0
+        self.sw_elapsed = 0.0
+        self.sw_laps: list[str] = []
+
+        nb = Gtk.Notebook()
+        self.add(nb)
+        nb.append_page(self._build_clock_tab(), Gtk.Label(label="Clock"))
+        nb.append_page(self._build_alarms_tab(), Gtk.Label(label="Alarms"))
+        nb.append_page(self._build_timer_tab(), Gtk.Label(label="Timer"))
+        nb.append_page(self._build_stopwatch_tab(), Gtk.Label(label="Stopwatch"))
+        nb.append_page(self._build_world_tab(), Gtk.Label(label="World Clock"))
+
+        GLib.timeout_add(100, self._tick)
+
+    def _build_clock_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(18)
+
+        self.analog_area = Gtk.DrawingArea()
+        self.analog_area.set_size_request(210, 210)
+        self.analog_area.connect("draw", self._draw_analog)
+        box.pack_start(self.analog_area, True, True, 0)
+
+        self.digital_lbl = Gtk.Label()
+        self.digital_lbl.set_markup("<span size='xx-large' weight='bold'>--:--:--</span>")
+        box.pack_start(self.digital_lbl, False, False, 0)
+
+        self.date_lbl = Gtk.Label()
+        self.date_lbl.set_opacity(0.75)
+        box.pack_start(self.date_lbl, False, False, 0)
+
+        fmt_row = Gtk.Box(spacing=8)
+        fmt_chk = Gtk.CheckButton(label="Use 24-hour format")
+        fmt_chk.connect("toggled", lambda w: setattr(self, "fmt_24h", w.get_active()))
+        fmt_row.pack_start(fmt_chk, True, False, 0)
+        box.pack_start(fmt_row, False, False, 0)
+        return box
+
+    def _draw_analog(self, widget, cr):
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        cx, cy = w / 2.0, h / 2.0
+        r = max(40.0, min(w, h) / 2.0 - 12.0)
+
+        cr.set_source_rgba(0.14, 0.17, 0.24, 0.92)
+        cr.arc(cx, cy, r, 0, 2 * math.pi)
+        cr.fill_preserve()
+        cr.set_source_rgba(0.55, 0.72, 0.98, 0.45)
+        cr.set_line_width(2.0)
+        cr.stroke()
+
+        for i in range(12):
+            ang = i * math.pi / 6.0 - math.pi / 2.0
+            inner = r * (0.82 if i % 3 == 0 else 0.89)
+            cr.set_source_rgba(0.92, 0.95, 1.0, 0.85 if i % 3 == 0 else 0.45)
+            cr.set_line_width(2.5 if i % 3 == 0 else 1.2)
+            cr.move_to(cx + math.cos(ang) * inner, cy + math.sin(ang) * inner)
+            cr.line_to(cx + math.cos(ang) * (r * 0.94), cy + math.sin(ang) * (r * 0.94))
+            cr.stroke()
+
+        now = datetime.datetime.now()
+        hr = (now.hour % 12) + now.minute / 60.0
+        mn = now.minute + now.second / 60.0
+        sc = now.second + now.microsecond / 1_000_000.0
+
+        def hand(angle, length, width, color):
+            cr.set_source_rgba(*color)
+            cr.set_line_width(width)
+            cr.move_to(cx, cy)
+            cr.line_to(cx + math.cos(angle) * length, cy + math.sin(angle) * length)
+            cr.stroke()
+
+        hand(hr * math.pi / 6.0 - math.pi / 2.0, r * 0.50, 4.0, (0.95, 0.97, 1.0, 1.0))
+        hand(mn * math.pi / 30.0 - math.pi / 2.0, r * 0.72, 2.8, (0.86, 0.92, 1.0, 0.95))
+        hand(sc * math.pi / 30.0 - math.pi / 2.0, r * 0.82, 1.5, (0.28, 0.68, 1.0, 1.0))
+        cr.set_source_rgba(0.95, 0.97, 1.0, 1.0)
+        cr.arc(cx, cy, 3.5, 0, 2 * math.pi)
+        cr.fill()
+        return False
+
+    def _build_alarms_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(14)
+
+        add_row = Gtk.Box(spacing=6)
+        self.al_h = Gtk.SpinButton.new_with_range(0, 23, 1)
+        self.al_m = Gtk.SpinButton.new_with_range(0, 59, 1)
+        self.al_lbl = Gtk.Entry()
+        self.al_lbl.set_placeholder_text("Alarm label (e.g. Wake up)")
+        ab = Gtk.Button(label="Add Alarm")
+        ab.get_style_context().add_class("suggested-action")
+        ab.connect("clicked", self._add_alarm)
+        add_row.pack_start(Gtk.Label(label="H:"), False, False, 0)
+        add_row.pack_start(self.al_h, False, False, 0)
+        add_row.pack_start(Gtk.Label(label="M:"), False, False, 0)
+        add_row.pack_start(self.al_m, False, False, 0)
+        add_row.pack_start(self.al_lbl, True, True, 0)
+        add_row.pack_end(ab, False, False, 0)
+        box.pack_start(add_row, False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        self.alarms_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sc.add(self.alarms_box)
+        box.pack_start(sc, True, True, 0)
+        self._render_alarms()
+        return box
+
+    def _add_alarm(self, _b):
+        h, m = int(self.al_h.get_value()), int(self.al_m.get_value())
+        label = self.al_lbl.get_text().strip() or "Alarm"
+        self.alarms.append({"id": int(time.time() * 1000), "time": f"{h:02d}:{m:02d}", "label": label, "enabled": True})
+        _save_alarms(self.alarms)
+        self.al_lbl.set_text("")
+        self._render_alarms()
+
+    def _render_alarms(self):
+        for ch in self.alarms_box.get_children():
+            self.alarms_box.remove(ch)
+        if not self.alarms:
+            self.alarms_box.pack_start(Gtk.Label(label="No alarms configured.", xalign=0), False, False, 0)
+        for al in self.alarms:
+            r = Gtk.Box(spacing=8)
+            r.get_style_context().add_class("sanos-card")
+            r.set_border_width(8)
+            lbl = Gtk.Label(xalign=0)
+            lbl.set_markup(f"<b>{al['time']}</b>  —  {GLib.markup_escape_text(al['label'])}")
+            r.pack_start(lbl, True, True, 0)
+            sw = Gtk.Switch()
+            sw.set_active(bool(al.get("enabled", True)))
+            def _tog(w, _p, target=al):
+                target["enabled"] = w.get_active()
+                _save_alarms(self.alarms)
+            sw.connect("notify::active", _tog)
+            rm = Gtk.Button(label="Delete")
+            rm.connect("clicked", lambda *_, aid=al["id"]: self._del_alarm(aid))
+            r.pack_end(rm, False, False, 0)
+            r.pack_end(sw, False, False, 0)
+            self.alarms_box.pack_start(r, False, False, 0)
+        self.alarms_box.show_all()
+
+    def _del_alarm(self, aid: int):
+        self.alarms = [a for a in self.alarms if a.get("id") != aid]
+        _save_alarms(self.alarms)
+        self._render_alarms()
+
+    def _build_timer_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(18)
+        self.timer_lbl = Gtk.Label()
+        self.timer_lbl.set_markup("<span size='xx-large' weight='bold'>00:00:00</span>")
+        box.pack_start(self.timer_lbl, True, False, 0)
+
+        inp = Gtk.Box(spacing=8)
+        self.tm_h = Gtk.SpinButton.new_with_range(0, 23, 1)
+        self.tm_m = Gtk.SpinButton.new_with_range(0, 59, 1)
+        self.tm_m.set_value(5)
+        self.tm_s = Gtk.SpinButton.new_with_range(0, 59, 1)
+        inp.pack_start(Gtk.Label(label="H:"), False, False, 0)
+        inp.pack_start(self.tm_h, False, False, 0)
+        inp.pack_start(Gtk.Label(label="M:"), False, False, 0)
+        inp.pack_start(self.tm_m, False, False, 0)
+        inp.pack_start(Gtk.Label(label="S:"), False, False, 0)
+        inp.pack_start(self.tm_s, False, False, 0)
+        box.pack_start(inp, False, False, 0)
+
+        btns = Gtk.Box(spacing=8)
+        st = Gtk.Button(label="Start / Pause")
+        st.get_style_context().add_class("suggested-action")
+        def _toggle_timer(_b):
+            if not self.timer_running:
+                if self.timer_rem <= 0:
+                    self.timer_rem = int(self.tm_h.get_value()) * 3600 + int(self.tm_m.get_value()) * 60 + int(self.tm_s.get_value())
+                if self.timer_rem > 0:
+                    self.timer_running = True
+                    self._last_timer_tick = time.monotonic()
+            else:
+                self.timer_running = False
+        st.connect("clicked", _toggle_timer)
+        rst = Gtk.Button(label="Reset")
+        rst.connect("clicked", lambda *_: (setattr(self, "timer_running", False), setattr(self, "timer_rem", 0)))
+        btns.pack_start(st, True, True, 0)
+        btns.pack_start(rst, True, True, 0)
+        box.pack_start(btns, False, False, 0)
+        return box
+
+    def _build_stopwatch_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(18)
+        self.sw_lbl = Gtk.Label()
+        self.sw_lbl.set_markup("<span size='xx-large' weight='bold'>00:00.00</span>")
+        box.pack_start(self.sw_lbl, False, False, 0)
+
+        btns = Gtk.Box(spacing=8)
+        st = Gtk.Button(label="Start / Pause")
+        st.get_style_context().add_class("suggested-action")
+        def _tog_sw(_b):
+            if self.sw_running:
+                self.sw_elapsed += time.monotonic() - self.sw_start
+                self.sw_running = False
+            else:
+                self.sw_start = time.monotonic()
+                self.sw_running = True
+        st.connect("clicked", _tog_sw)
+        lap = Gtk.Button(label="Lap")
+        def _lap(_b):
+            t = self.sw_elapsed + (time.monotonic() - self.sw_start if self.sw_running else 0.0)
+            self.sw_laps.insert(0, f"Lap {len(self.sw_laps) + 1}:  {int(t // 60):02d}:{t % 60:05.2f}")
+            self.lap_tv.get_buffer().set_text("\n".join(self.sw_laps))
+        lap.connect("clicked", _lap)
+        rst = Gtk.Button(label="Reset")
+        def _rst_sw(_b):
+            self.sw_running = False
+            self.sw_elapsed = 0.0
+            self.sw_laps.clear()
+            self.lap_tv.get_buffer().set_text("")
+        rst.connect("clicked", _rst_sw)
+        for b in (st, lap, rst):
+            btns.pack_start(b, True, True, 0)
+        box.pack_start(btns, False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        self.lap_tv = Gtk.TextView()
+        self.lap_tv.set_editable(False)
+        self.lap_tv.set_monospace(True)
+        sc.add(self.lap_tv)
+        box.pack_start(sc, True, True, 0)
+        return box
+
+    def _build_world_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(14)
+        self.world_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.pack_start(self.world_box, True, True, 0)
+        self._update_world()
+        return box
+
+    def _update_world(self):
+        for ch in self.world_box.get_children():
+            self.world_box.remove(ch)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        for tz in DEFAULT_ZONES:
+            try:
+                dt = now_utc.astimezone(ZoneInfo(tz))
+                r = Gtk.Box(spacing=8)
+                r.get_style_context().add_class("sanos-card")
+                r.set_border_width(8)
+                r.pack_start(Gtk.Label(label=tz.split("/")[-1].replace("_", " "), xalign=0), True, True, 0)
+                t_lbl = Gtk.Label(xalign=1)
+                t_lbl.set_markup(f"<b>{dt.strftime('%H:%M')}</b>  <small>{dt.strftime('%a %b %d')}</small>")
+                r.pack_end(t_lbl, False, False, 0)
+                self.world_box.pack_start(r, False, False, 0)
+            except Exception:
+                continue
+        self.world_box.show_all()
+
+    def _tick(self) -> bool:
+        now = datetime.datetime.now()
+        fmt = "%H:%M:%S" if self.fmt_24h else "%I:%M:%S %p"
+        self.digital_lbl.set_markup(f"<span size='xx-large' weight='bold'>{now.strftime(fmt)}</span>")
+        self.date_lbl.set_text(now.strftime("%A, %B %d, %Y"))
+        self.analog_area.queue_draw()
+
+        # Check alarms once per minute
+        hm = now.strftime("%H:%M")
+        if hm != self._last_alarm_min:
+            self._last_alarm_min = hm
+            self._update_world()
+            for al in self.alarms:
+                if al.get("enabled") and al.get("time") == hm:
+                    _notify("SanOS Alarm", f"{hm} — {al.get('label', 'Alarm')}")
+
+        # Timer countdown
+        if self.timer_running:
+            elapsed = time.monotonic() - getattr(self, "_last_timer_tick", time.monotonic())
+            if elapsed >= 1.0:
+                self._last_timer_tick = time.monotonic()
+                self.timer_rem = max(0, self.timer_rem - int(elapsed))
+                if self.timer_rem == 0:
+                    self.timer_running = False
+                    _notify("SanOS Timer", "Timer finished!")
+        h, r = divmod(self.timer_rem, 3600)
+        m, s = divmod(r, 60)
+        self.timer_lbl.set_markup(f"<span size='xx-large' weight='bold'>{h:02d}:{m:02d}:{s:02d}</span>")
+
+        # Stopwatch display
+        sw_t = self.sw_elapsed + (time.monotonic() - self.sw_start if self.sw_running else 0.0)
+        self.sw_lbl.set_markup(f"<span size='xx-large' weight='bold'>{int(sw_t // 60):02d}:{sw_t % 60:05.2f}</span>")
+        return True
+
+
+def main():
+    w = ClockApp()
+    w.connect("destroy", Gtk.main_quit)
+    w.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

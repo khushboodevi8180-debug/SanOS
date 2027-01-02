@@ -583,14 +583,21 @@ with tempfile.TemporaryDirectory(prefix="sanos-test-inst-") as td:
         "grub_timeout": 10, "grub_default": "saved",
     }))
     r_db = subprocess.run([sys.executable, backend, "--config", str(c_db), "--dry-run"], capture_output=True, text=True)
-    # 5) Manual dry-run with /home preservation & swapfile
+    # 5) Manual dry-run with /home preservation, swapfile & explicit disk for BIOS MBR
     c_man = tdp / "man.json"
     c_man.write_text(json.dumps({
-        "disk": "", "username": "alice", "password": "secret",
+        "disk": "/dev/nvme0n1", "username": "alice", "password": "secret",
         "install_type": "manual", "manual_root": "/dev/nvme0n1p3", "manual_efi": "/dev/nvme0n1p1",
         "manual_home": "/dev/nvme0n1p4", "swap_mode": "swapfile", "fs_type": "ext4",
     }))
     r_man = subprocess.run([sys.executable, backend, "--config", str(c_man), "--dry-run"], capture_output=True, text=True)
+    # 5b) Manual UEFI dry-run without EFI partition must refuse fallback to BIOS
+    c_nouefi = tdp / "nouefi.json"
+    c_nouefi.write_text(json.dumps({
+        "disk": "/dev/sda", "username": "alice", "password": "secret",
+        "install_type": "manual", "manual_root": "/dev/sda2", "force_uefi": True,
+    }))
+    r_nouefi = subprocess.run([sys.executable, backend, "--config", str(c_nouefi), "--dry-run"], capture_output=True, text=True)
     # 6) Bootloader repair dry-run
     r_rep = subprocess.run([sys.executable, backend, "--repair-bootloader", "--root", "/dev/sda3", "--efi", "/dev/sda1", "--dry-run"], capture_output=True, text=True)
 
@@ -599,12 +606,13 @@ with tempfile.TemporaryDirectory(prefix="sanos-test-inst-") as td:
         and r_sb.returncode == 0 and "[VERIFY]" in r_sb.stdout
         and r_db.returncode == 0 and "GRUB_DISABLE_OS_PROBER=false" in r_db.stdout and "GRUB_TIMEOUT=10" in r_db.stdout and "mklabel" not in r_db.stdout
         and r_man.returncode == 0 and "swapfile" in r_man.stdout and "/home partition /dev/nvme0n1p4 without formatting" in r_man.stdout
+        and r_nouefi.returncode == 1
         and r_rep.returncode == 0 and "Bootloader repair completed" in r_rep.stdout):
-        print("[PASS] Installer backend guards, single-boot/dual-boot/manual dry-runs & bootloader repair verified")
+        print("[PASS] Installer backend guards, single-boot/dual-boot/manual dry-runs, UEFI ESP guard & bootloader repair verified")
     else:
         ERRORS.append(
             f"Installer backend checks failed: block={r_block.returncode}, empty={r_empty.returncode}, "
-            f"sb={r_sb.returncode}, db={r_db.returncode}, man={r_man.returncode}, rep={r_rep.returncode}"
+            f"sb={r_sb.returncode}, db={r_db.returncode}, man={r_man.returncode}, nouefi={r_nouefi.returncode}, rep={r_rep.returncode}"
         )
 
 # Verify Method C (sanos-linux-migrate) pure-Python helpers without requiring host GTK3
@@ -810,6 +818,60 @@ with tempfile.TemporaryDirectory(prefix="sanos-notes-test-") as td:
     finally:
         wc.NOTES_DIR, wc.WIDGETS_FILE = old_nd, old_wf
 print("[PASS] SanOS 1.9 silent boot, Plymouth cinematic splash, 4 startup WAVs/validation, Startup Sound UI & 15-widget platform verified")
+
+# 14. SanOS 1.10 Major Bug Fixes & Improvements checks
+for py_110 in [
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-displayctl",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-magnifier",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-wifi-panel",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-clock",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-calendar",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-workspacectl",
+    ROOT / "packages/sanos-centres/usr/bin/sanos-win-launch",
+]:
+    py_compile.compile(str(py_110), doraise=True)
+
+# Bootloader backend hardening checks
+inst_src = (ROOT / "packages/sanos-installer/usr/lib/sanos/sanos-install-backend").read_text(encoding="utf-8")
+assert "validate_esp_partition" in inst_src and "mount_efivars" in inst_src and "menuentry " in inst_src and "--no-nvram" in inst_src
+
+# Wine detection & MIME checks
+import sanos_win_compat as _wc10
+assert callable(getattr(_wc10, "find_wine_binary", None))
+rt10 = _wc10.detect_win_runtime()
+assert "wine_32bit" in rt10 and "wine_64bit" in rt10 and "wine_packages" in rt10 and "wine_note" in rt10
+mime_xml = (ROOT / "packages/sanos-centres/usr/share/mime/packages/sanos-win.xml").read_text(encoding="utf-8")
+assert "portable-executable" in mime_xml and "x-dosexec" in mime_xml and "x-ms-dos-executable" in mime_xml and "x-msi" in mime_xml
+
+# Regression check: no stale self.show_page() calls in sanos-settings
+set_src10 = (ROOT / "packages/sanos-settings/usr/bin/sanos-settings").read_text(encoding="utf-8")
+assert "self.show_page(" not in set_src10
+assert "Mobile Hotspot" in set_src10 and "Bluetooth Control Centre" in set_src10 and "Display Resolution & Scaling" in set_src10 and "SanOS Smooth Magnifier" in set_src10
+
+# Display scaling parsers (wlr-randr & xrandr)
+dctl_mod = {}
+exec(compile((ROOT / "packages/sanos-desktop/usr/bin/sanos-displayctl").read_text(encoding="utf-8").split("if __name__")[0], "sanos-displayctl", "exec"), dctl_mod)
+wlr_sample = "Virtual-1\n  Enabled: yes\n  Scale: 1.25\n  Modes:\n    1920x1080 px, 60.000 Hz (preferred, current)\n    1280x800 px, 59.990 Hz\n"
+po_wlr = dctl_mod["parse_wlr_randr"](wlr_sample)
+assert len(po_wlr) == 1 and po_wlr[0]["current_mode"] == "1920x1080" and po_wlr[0]["scale"] == 1.25
+xr_sample = "Virtual-1 connected primary 1280x800+0+0\n   1280x800      60.00*+\n   1024x768      60.00\n"
+po_xr = dctl_mod["parse_xrandr"](xr_sample)
+assert len(po_xr) == 1 and po_xr[0]["current_mode"] == "1280x800" and po_xr[0]["current_rate"] == "60.00"
+
+# AMD A6 & minimize/restore helpers present
+import sanos_anim as _anim10
+hw10 = _anim10.detect_hardware_tier()
+assert "cpu_model" in hw10 and "gpu_driver" in hw10 and "is_legacy_apu" in hw10
+assert callable(getattr(_anim10, "animate_minimize_window", None)) and callable(getattr(_anim10, "animate_restore_window", None))
+
+# LibreOffice + iw declared in packages.list and desktop shortcuts exist
+pkgs10 = (ROOT / "build/packages.list").read_text(encoding="utf-8")
+for _p in ("iw", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress", "libreoffice-draw", "libreoffice-math", "libreoffice-base", "libreoffice-gtk3"):
+    assert _p in pkgs10, f"Missing {_p} in packages.list"
+assert (ROOT / "packages/sanos-desktop/usr/share/applications/sanos-clock.desktop").exists()
+assert (ROOT / "packages/sanos-desktop/usr/share/applications/sanos-calendar.desktop").exists()
+assert (ROOT / "packages/sanos-desktop/etc/skel/Desktop/LibreOffice.desktop").exists()
+print("[PASS] SanOS 1.10 fixes (bootloader, Wine, MIME, displayctl, magnifier, Wi-Fi/BT/Hotspot, Clock/Calendar/LibreOffice, AMD A6) verified")
 
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")

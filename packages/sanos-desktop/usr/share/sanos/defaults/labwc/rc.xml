@@ -37,6 +37,12 @@
     <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
     <keybind key="W-Up"><action name="ToggleMaximize"/></keybind>
     <keybind key="W-Down"><action name="Iconify"/></keybind>
+    <keybind key="W-S-Up"><action name="SnapToEdge" direction="up"/></keybind>
+    <keybind key="W-S-Down"><action name="SnapToEdge" direction="down"/></keybind>
+    <keybind key="W-f"><action name="ToggleFullscreen"/></keybind>
+    <keybind key="W-equal"><action name="Execute" command="sanos-magnifier --zoom-in"/></keybind>
+    <keybind key="W-minus"><action name="Execute" command="sanos-magnifier --zoom-out"/></keybind>
+    <keybind key="W-0"><action name="Execute" command="sanos-magnifier --reset"/></keybind>
     <!-- Virtual Desktops -->
     <keybind key="W-C-Left"><action name="GoToDesktop" to="left"/></keybind>
     <keybind key="W-C-Right"><action name="GoToDesktop" to="right"/></keybind>

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Clock
+Comment=Digital & Analog clock, Alarms, Timer, Stopwatch, and World Clock
+Exec=sanos-clock
+Icon=preferences-system-time
+Terminal=false
+Type=Application
+Categories=Utility;Clock;
+StartupWMClass=sanos-clock

@@ -2,12 +2,16 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-ms-dos-executable">
     <comment>Windows Executable Application</comment>
+    <alias type="application/vnd.microsoft.portable-executable"/>
+    <alias type="application/x-dosexec"/>
+    <alias type="application/x-msdownload"/>
     <glob pattern="*.exe"/>
     <glob pattern="*.EXE"/>
     <icon name="sanos-exe"/>
   </mime-type>
   <mime-type type="application/x-msi">
     <comment>Windows Installer Package</comment>
+    <alias type="application/x-ole-storage"/>
     <glob pattern="*.msi"/>
     <glob pattern="*.MSI"/>
     <icon name="sanos-exe"/>

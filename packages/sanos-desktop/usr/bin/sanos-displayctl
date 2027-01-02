@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""SanOS Display Scaling & Resolution Controller (Wayland wlr-randr + X11 xrandr).
+
+Supports 100%, 125%, 150%, 175%, and 200% scaling, resolution & refresh-rate
+selection, per-monitor configuration, and crisp GTK/font DPI sync.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import is_wayland, load_config, save_config
+
+ALLOWED_SCALES = [1.0, 1.25, 1.5, 1.75, 2.0]
+
+
+def parse_wlr_randr(text: str) -> list[dict]:
+    outputs = []
+    cur = None
+    in_modes = False
+    for raw in text.splitlines():
+        if not raw:
+            continue
+        if not raw.startswith(" "):
+            name = raw.split()[0]
+            cur = {"name": name, "enabled": False, "current_mode": "", "current_rate": "", "scale": 1.0, "modes": []}
+            outputs.append(cur)
+            in_modes = False
+            continue
+        if cur is None:
+            continue
+        ln = raw.strip()
+        if ln.startswith("Enabled:"):
+            cur["enabled"] = "yes" in ln.lower()
+        elif ln.startswith("Scale:"):
+            try:
+                cur["scale"] = float(ln.split(":", 1)[1].strip())
+            except Exception:
+                pass
+        elif ln.startswith("Modes:"):
+            in_modes = True
+        elif in_modes:
+            m = re.match(r"(\d+x\d+)\s+px,\s+([\d.]+)\s+Hz(.*)", ln)
+            if m:
+                mode, rate, flags = m.group(1), m.group(2), m.group(3)
+                cur["modes"].append({"mode": mode, "rate": rate, "current": "current" in flags, "preferred": "preferred" in flags})
+                if "current" in flags:
+                    cur["current_mode"] = mode
+                    cur["current_rate"] = rate
+    return outputs
+
+
+def parse_xrandr(text: str) -> list[dict]:
+    outputs = []
+    cur = None
+    for raw in text.splitlines():
+        if " connected" in raw:
+            name = raw.split()[0]
+            m = re.search(r"(\d+x\d+)\+\d+\+\d+", raw)
+            cur = {
+                "name": name,
+                "enabled": m is not None,
+                "current_mode": m.group(1) if m else "",
+                "current_rate": "",
+                "scale": 1.0,
+                "modes": [],
+            }
+            outputs.append(cur)
+        elif cur and raw.startswith(" "):
+            ln = raw.strip()
+            m = re.match(r"(\d+x\d+)\s+(.*)", ln)
+            if m:
+                mode = m.group(1)
+                rates = re.findall(r"([\d.]+)(\*)?(\+)?", m.group(2))
+                for rate, is_cur, is_pref in rates:
+                    cur["modes"].append({"mode": mode, "rate": rate, "current": bool(is_cur), "preferred": bool(is_pref)})
+                    if is_cur:
+                        cur["current_mode"] = mode
+                        cur["current_rate"] = rate
+    return outputs
+
+
+def detect_outputs() -> dict:
+    backend = "wayland" if is_wayland() else "x11"
+    if backend == "wayland" and shutil.which("wlr-randr"):
+        r = subprocess.run(["wlr-randr"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            return {"backend": "wayland", "tool": "wlr-randr", "outputs": parse_wlr_randr(r.stdout), "raw": r.stdout}
+    if shutil.which("xrandr"):
+        r = subprocess.run(["xrandr"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            return {"backend": "x11", "tool": "xrandr", "outputs": parse_xrandr(r.stdout), "raw": r.stdout}
+    return {"backend": backend, "tool": "none", "outputs": [], "raw": ""}
+
+
+def sync_gtk_dpi(scale: float) -> None:
+    """Keep fonts/UI crisp instead of blurry bitmap scaling."""
+    dpi = int(round(96 * scale))
+    xrdb_text = f"Xft.dpi: {dpi}\n"
+    try:
+        (Path.home() / ".Xresources").write_text(xrdb_text, encoding="utf-8")
+        if not is_wayland() and shutil.which("xrdb"):
+            subprocess.run(["xrdb", "-merge", str(Path.home() / ".Xresources")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def apply_output(output: str, mode: str = "", rate: str = "", scale: float = 1.0) -> tuple[bool, str]:
+    scale = min(ALLOWED_SCALES, key=lambda s: abs(s - float(scale)))
+    info = detect_outputs()
+    tool = info["tool"]
+    if tool == "wlr-randr":
+        cmd = ["wlr-randr", "--output", output]
+        if mode:
+            cmd.extend(["--mode", f"{mode}@{rate}Hz" if rate else mode])
+        cmd.extend(["--scale", f"{scale:.2f}"])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout or "wlr-randr failed").strip()
+    elif tool == "xrandr":
+        cmd = ["xrandr", "--output", output]
+        if mode:
+            cmd.extend(["--mode", mode])
+        if rate:
+            cmd.extend(["--rate", rate])
+        # Use inverse xrandr scaling so 1.25/1.5/2.0 enlarges cleanly; combine with Xft.dpi for crisp text
+        inv = round(1.0 / scale, 3) if scale >= 1.0 else 1.0
+        cmd.extend(["--scale", f"{inv}x{inv}"])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout or "xrandr failed").strip()
+    else:
+        return False, "No display tool (wlr-randr/xrandr) available."
+
+    sync_gtk_dpi(scale)
+    cfg = load_config()
+    cfg["display_scale"] = scale
+    mon_cfg = cfg.setdefault("display_outputs", {})
+    mon_cfg[output] = {"mode": mode, "rate": rate, "scale": scale}
+    save_config(cfg)
+    # Ask sanos-shell to adapt Menu Bar, Dock, wallpaper & icons live
+    subprocess.Popen(["pkill", "-USR1", "-f", "/usr/bin/sanos-shell"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True, f"Applied {output}: {mode or 'current'}{('@' + rate + 'Hz') if rate else ''} @ {int(scale * 100)}%"
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] == "list":
+        print(json.dumps(detect_outputs(), indent=2))
+        return 0
+    if args[0] == "apply" and len(args) >= 2:
+        out = args[1]
+        mode = ""
+        rate = ""
+        scale = 1.0
+        i = 2
+        while i < len(args):
+            if args[i] == "--mode" and i + 1 < len(args):
+                mode = args[i + 1]
+                i += 2
+            elif args[i] == "--rate" and i + 1 < len(args):
+                rate = args[i + 1]
+                i += 2
+            elif args[i] == "--scale" and i + 1 < len(args):
+                scale = float(args[i + 1])
+                i += 2
+            else:
+                i += 1
+        ok, msg = apply_output(out, mode=mode, rate=rate, scale=scale)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args[0] == "restore":
+        cfg = load_config()
+        outputs = cfg.get("display_outputs", {})
+        for out_name, spec in outputs.items():
+            apply_output(out_name, mode=spec.get("mode", ""), rate=spec.get("rate", ""), scale=float(spec.get("scale", 1.0)))
+        return 0
+    print("Usage: sanos-displayctl [list | apply <output> [--mode WxH] [--rate Hz] [--scale 1.0..2.0] | restore]", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

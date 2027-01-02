@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=LibreOffice
+Comment=Create documents, spreadsheets, presentations, drawings, formulas, and databases
+Exec=libreoffice
+Icon=libreoffice-startcenter
+Terminal=false
+Type=Application
+Categories=Office;

@@ -49,10 +49,64 @@ def show_desktop() -> None:
         subprocess.run(["sanos-shell-cmd", "show-desktop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _active_xid() -> str:
+    if not shutil.which("xdotool") or not os.environ.get("DISPLAY"):
+        return ""
+    r = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _snap_window(edge: str) -> None:
+    wid = _active_xid()
+    if not wid or not shutil.which("wmctrl"):
+        return
+    # Query screen resolution from xrandr/xdotool
+    sw, sh = 1280, 800
+    if shutil.which("xdotool"):
+        r = subprocess.run(["xdotool", "getdisplaygeometry"], capture_output=True, text=True)
+        parts = r.stdout.strip().split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            sw, sh = int(parts[0]), int(parts[1])
+    top_pad, bot_pad = 28, 66
+    ah = max(200, sh - top_pad - bot_pad)
+    geom_map = {
+        "left": (0, top_pad, sw // 2, ah),
+        "right": (sw // 2, top_pad, sw // 2, ah),
+        "top": (0, top_pad, sw, ah // 2),
+        "bottom": (0, top_pad + ah // 2, sw, ah // 2),
+    }
+    if edge not in geom_map:
+        return
+    x, y, w, h = geom_map[edge]
+    subprocess.run(["wmctrl", "-i", "-r", wid, "-b", "remove,maximized_vert,maximized_horz"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["wmctrl", "-i", "-r", wid, "-e", f"0,{x},{y},{w},{h}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else "show-desktop"
     if action == "show-desktop":
         show_desktop()
+    elif action == "minimize":
+        wid = _active_xid()
+        if wid:
+            subprocess.run(["xdotool", "windowminimize", wid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif action == "restore":
+        if shutil.which("wmctrl") and os.environ.get("DISPLAY"):
+            r = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True)
+            for ln in r.stdout.splitlines():
+                wid = ln.split()[0]
+                subprocess.run(["wmctrl", "-i", "-R", wid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                break
+    elif action == "maximize":
+        wid = _active_xid()
+        if wid and shutil.which("wmctrl"):
+            subprocess.run(["wmctrl", "-i", "-r", wid, "-b", "toggle,maximized_vert,maximized_horz"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif action == "fullscreen":
+        wid = _active_xid()
+        if wid and shutil.which("wmctrl"):
+            subprocess.run(["wmctrl", "-i", "-r", wid, "-b", "toggle,fullscreen"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif action == "snap" and len(sys.argv) >= 3:
+        _snap_window(sys.argv[2].lower())
     elif action == "add":
         n = _wmctrl_desktop_count()
         if n < 12:
@@ -68,7 +122,7 @@ def main():
         else:
             _notify("Virtual Desktop", "Cannot close the last remaining desktop.")
     else:
-        print("Usage: sanos-workspacectl [show-desktop|add|remove]", file=sys.stderr)
+        print("Usage: sanos-workspacectl [show-desktop|minimize|restore|maximize|fullscreen|snap <left|right|top|bottom>|add|remove]", file=sys.stderr)
         return 1
     return 0
 

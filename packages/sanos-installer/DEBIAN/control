@@ -1,5 +1,5 @@
 Package: sanos-installer
-Version: 2.0.2
+Version: 2.1.0
 Section: admin
 Priority: optional
 Architecture: all

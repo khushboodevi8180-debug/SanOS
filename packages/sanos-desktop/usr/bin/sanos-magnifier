@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""SanOS Smooth Desktop Magnifier — Native GTK3/Cairo accessibility zoom overlay.
+
+Supports:
+- Smooth eased zoom-in / zoom-out (1.0x to 4.0x)
+- Mouse-follow tracking & modifier+scroll zoom (Ctrl/Super + Scroll)
+- Full-screen and floating lens modes
+- Reduce Motion instant transition support
+- X11 live screen capture via GDK root pixbuf; Wayland snapshot via grim (honest fallback)
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import STATE_DIR, is_wayland, load_config, save_config
+from sanos_anim import ease_out_cubic, effective_profile
+
+PID_FILE = STATE_DIR / "magnifier.pid"
+STATE_FILE = STATE_DIR / "magnifier.state"
+
+
+def _read_zoom() -> float:
+    try:
+        return max(1.0, min(4.0, float(STATE_FILE.read_text(encoding="utf-8").strip())))
+    except Exception:
+        return 1.5
+
+
+def _write_zoom(z: float) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(f"{max(1.0, min(4.0, z)):.2f}", encoding="utf-8")
+
+
+class MagnifierWindow(Gtk.Window):
+    def __init__(self, zoom: float = 1.5, mode: str = "lens"):
+        super().__init__(title="SanOS Magnifier")
+        self.cfg = load_config()
+        self.prof = effective_profile(self.cfg)
+        self.mode = mode  # "lens" | "fullscreen"
+        self.zoom = max(1.0, min(4.0, zoom))
+        self.target_zoom = self.zoom
+        self.follow_mouse = bool(self.cfg.get("magnifier_follow_mouse", True))
+        self.source_pb = None
+        self.tmp_shot = Path(tempfile.gettempdir()) / f"sanos-mag-{os.getuid()}.png"
+
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        _write_zoom(self.zoom)
+
+        self.set_decorated(mode == "lens")
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(mode == "fullscreen")
+        if mode == "fullscreen":
+            self.fullscreen()
+        else:
+            self.set_default_size(440, 290)
+            self.set_position(Gtk.WindowPosition.CENTER)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.add(root)
+
+        bar = Gtk.Box(spacing=6)
+        bar.set_border_width(4)
+        self.lbl = Gtk.Label(label=f"Zoom: {self.zoom:.2f}x", xalign=0)
+        bar.pack_start(self.lbl, True, True, 0)
+        for lbl, delta in [("−", -0.25), ("+", 0.25)]:
+            b = Gtk.Button(label=lbl)
+            b.connect("clicked", lambda *_, d=delta: self.adjust_zoom(d))
+            bar.pack_start(b, False, False, 0)
+        mode_b = Gtk.Button(label="Full" if mode == "lens" else "Lens")
+        mode_b.connect("clicked", self._toggle_mode)
+        bar.pack_start(mode_b, False, False, 0)
+        close_b = Gtk.Button(label="Close")
+        close_b.connect("clicked", lambda *_: Gtk.main_quit())
+        bar.pack_end(close_b, False, False, 0)
+        root.pack_start(bar, False, False, 0)
+
+        self.area = Gtk.DrawingArea()
+        self.area.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        self.area.connect("draw", self._on_draw)
+        self.area.connect("scroll-event", self._on_scroll)
+        root.pack_start(self.area, True, True, 0)
+
+        self.connect("key-press-event", self._on_key)
+        self.connect("destroy", self._cleanup)
+        self._capture_frame()
+        self.show_all()
+
+        refresh_ms = 120 if self.prof["mode"] == "light" else 65
+        GLib.timeout_add(refresh_ms, self._tick)
+
+    def _cleanup(self, *_):
+        PID_FILE.unlink(missing_ok=True)
+        self.tmp_shot.unlink(missing_ok=True)
+        Gtk.main_quit()
+
+    def _toggle_mode(self, btn):
+        if self.mode == "lens":
+            self.mode = "fullscreen"
+            self.set_decorated(False)
+            self.fullscreen()
+            btn.set_label("Lens")
+        else:
+            self.mode = "lens"
+            self.unfullscreen()
+            self.set_decorated(True)
+            self.resize(440, 290)
+            btn.set_label("Full")
+
+    def adjust_zoom(self, delta: float):
+        self.target_zoom = max(1.0, min(4.0, self.target_zoom + delta))
+        _write_zoom(self.target_zoom)
+        if not self.prof["enabled"]:
+            self.zoom = self.target_zoom
+            self.lbl.set_text(f"Zoom: {self.zoom:.2f}x")
+            self.area.queue_draw()
+
+    def _on_scroll(self, _w, ev):
+        if ev.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SUPER_MASK):
+            if ev.direction == Gdk.ScrollDirection.UP:
+                self.adjust_zoom(0.25)
+                return True
+            if ev.direction == Gdk.ScrollDirection.DOWN:
+                self.adjust_zoom(-0.25)
+                return True
+        return False
+
+    def _on_key(self, _w, ev):
+        kv = Gdk.keyval_name(ev.keyval)
+        if kv == "Escape":
+            Gtk.main_quit()
+            return True
+        if kv in ("plus", "equal", "KP_Add"):
+            self.adjust_zoom(0.25)
+            return True
+        if kv in ("minus", "KP_Subtract"):
+            self.adjust_zoom(-0.25)
+            return True
+        if kv in ("0", "KP_0"):
+            self.target_zoom = 1.0
+            _write_zoom(1.0)
+            return True
+        return False
+
+    def _capture_frame(self):
+        try:
+            if not is_wayland():
+                root_win = Gdk.get_default_root_window()
+                if root_win:
+                    w, h = root_win.get_width(), root_win.get_height()
+                    self.source_pb = Gdk.pixbuf_get_from_window(root_win, 0, 0, w, h)
+            elif shutil.which("grim"):
+                r = subprocess.run(["grim", str(self.tmp_shot)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+                if r.returncode == 0 and self.tmp_shot.exists():
+                    self.source_pb = GdkPixbuf.Pixbuf.new_from_file(str(self.tmp_shot))
+        except Exception:
+            pass
+
+    def _tick(self) -> bool:
+        if abs(self.target_zoom - self.zoom) > 0.01:
+            step = 1.0 if not self.prof["enabled"] else ease_out_cubic(0.32)
+            self.zoom += (self.target_zoom - self.zoom) * step
+            self.lbl.set_text(f"Zoom: {self.zoom:.2f}x")
+        if not is_wayland():
+            self._capture_frame()
+        self.area.queue_draw()
+        return True
+
+    def _on_draw(self, widget, cr):
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        if self.source_pb is None:
+            cr.set_source_rgb(0.08, 0.10, 0.14)
+            cr.rectangle(0, 0, w, h)
+            cr.fill()
+            cr.set_source_rgb(0.90, 0.94, 0.98)
+            cr.set_font_size(14)
+            cr.move_to(24, h / 2)
+            cr.show_text("Magnifier unavailable: compositor blocked screen capture.")
+            return False
+
+        sw, sh = self.source_pb.get_width(), self.source_pb.get_height()
+        cx, cy = sw / 2.0, sh / 2.0
+        if self.follow_mouse:
+            try:
+                disp = Gdk.Display.get_default()
+                seat = disp.get_default_seat()
+                ptr = seat.get_pointer()
+                _, mx, my = ptr.get_position()
+                cx, cy = float(mx), float(my)
+            except Exception:
+                pass
+
+        crop_w = max(40, int(w / self.zoom))
+        crop_h = max(40, int(h / self.zoom))
+        sx = max(0, min(sw - crop_w, int(cx - crop_w / 2)))
+        sy = max(0, min(sh - crop_h, int(cy - crop_h / 2)))
+        sub = self.source_pb.new_subpixbuf(sx, sy, min(crop_w, sw - sx), min(crop_h, sh - sy))
+        scaled = sub.scale_simple(max(1, w), max(1, h), GdkPixbuf.InterpType.BILINEAR)
+        if scaled:
+            Gdk.cairo_set_source_pixbuf(cr, scaled, 0, 0)
+            cr.paint()
+        return False
+
+
+def main():
+    args = sys.argv[1:]
+    if "--zoom-in" in args or "--zoom-out" in args or "--reset" in args:
+        z = _read_zoom()
+        if "--zoom-in" in args:
+            z = min(4.0, z + 0.25)
+        elif "--zoom-out" in args:
+            z = max(1.0, z - 0.25)
+        else:
+            z = 1.0
+        _write_zoom(z)
+        cfg = load_config()
+        cfg["magnifier_zoom"] = z
+        save_config(cfg)
+        if not PID_FILE.exists():
+            subprocess.Popen([sys.argv[0]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return 0
+    mode = "fullscreen" if "--fullscreen" in args else "lens"
+    MagnifierWindow(zoom=_read_zoom(), mode=mode)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

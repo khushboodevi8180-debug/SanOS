@@ -13,7 +13,14 @@ export GTK_THEME=SanOS-Dark
 # back to the greeter. Use pixman + software cursors automatically inside VMs; bare-metal GPUs
 # keep hardware-accelerated GLES2. Respect explicit user overrides via WLR_RENDERER.
 if [ -z "${WLR_RENDERER:-}" ]; then
-    if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q; then
+    _has_render=0
+    for _rn in /dev/dri/renderD*; do
+        [ -e "$_rn" ] && _has_render=1 && break
+    done
+    if [ "$_has_render" -eq 0 ]; then
+        export WLR_RENDERER=pixman
+        export WLR_NO_HARDWARE_CURSORS=1
+    elif command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q; then
         for v in /sys/class/drm/card*/device/vendor; do
             [ -r "$v" ] || continue
             case "$(cat "$v" 2>/dev/null)" in

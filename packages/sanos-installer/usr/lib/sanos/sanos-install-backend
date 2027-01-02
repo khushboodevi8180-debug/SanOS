@@ -104,21 +104,127 @@ def normalize_install_type(cfg: dict) -> str:
     raise ValueError(f"Unsupported install type: {raw!r}. Use single-boot, dual-boot, or manual.")
 
 
+def validate_esp_partition(efi_part: str, dry_run: bool) -> None:
+    """Verify the selected EFI System Partition is formatted FAT16/FAT32 (vfat)."""
+    if dry_run:
+        log_print(f"[CHECK] Dry-run: would validate {efi_part} filesystem is vfat/FAT32.")
+        return
+    if not Path(efi_part).exists():
+        raise RuntimeError(f"EFI System Partition device does not exist: {efi_part}")
+    r = subprocess.run(["blkid", "-s", "TYPE", "-o", "value", efi_part], capture_output=True, text=True)
+    fstype = r.stdout.strip().lower()
+    if fstype not in ("vfat", "fat32", "fat16", "fat12"):
+        raise RuntimeError(
+            f"EFI System Partition {efi_part} has unsupported filesystem '{fstype or 'unknown'}' (expected vfat/FAT32)."
+        )
+
+
+def mount_efivars(target: Path, dry_run: bool) -> bool:
+    """Bind-mount host /sys/firmware/efi/efivars into chroot so efibootmgr can register NVRAM entries."""
+    host_ev = Path("/sys/firmware/efi/efivars")
+    if not dry_run and not host_ev.exists():
+        return False
+    dst = target / "sys/firmware/efi/efivars"
+    if not dry_run:
+        dst.mkdir(parents=True, exist_ok=True)
+    try:
+        run(["mount", "--bind", str(host_ev), str(dst)], dry_run, check=False)
+        return True
+    except Exception:
+        return False
+
+
+def install_grub(
+    target: Path,
+    is_uefi: bool,
+    efi_part: str | None,
+    disk: str,
+    install_type: str,
+    dry_run: bool,
+) -> None:
+    """Install GRUB cleanly for UEFI or legacy BIOS without clobbering other OS bootloaders."""
+    if is_uefi:
+        if not efi_part:
+            raise RuntimeError(
+                "UEFI installation requires an EFI System Partition (FAT32). "
+                "Refusing to fall back to legacy BIOS grub-install on a UEFI system."
+            )
+        validate_esp_partition(efi_part, dry_run)
+        if not dry_run and not (target / "boot/efi").is_mount():
+            raise RuntimeError(f"EFI System Partition {efi_part} is not mounted at {target}/boot/efi.")
+        if not dry_run and shutil.which("grub-install") is None and not (target / "usr/sbin/grub-install").exists():
+            raise RuntimeError("grub-install binary not found in target system (missing grub2-common / grub-efi-amd64-bin).")
+
+        base_cmd = [
+            "chroot", str(target), "grub-install",
+            "--target=x86_64-efi",
+            "--efi-directory=/boot/efi",
+            "--bootloader-id=SanOS",
+            "--recheck",
+        ]
+        try:
+            run(base_cmd, dry_run)
+        except subprocess.CalledProcessError as exc:
+            log_print(f"[WARN] Standard UEFI grub-install with NVRAM entry failed (exit {exc.returncode}); retrying with --no-nvram...")
+            if install_type == "dual-boot":
+                # Preserve existing OS EFI/BOOT/BOOTX64.EFI during dual-boot!
+                run(base_cmd + ["--no-nvram"], dry_run)
+                log_print("[WARN] Installed EFI/SanOS/grubx64.efi without modifying NVRAM; register it manually via firmware or efibootmgr if needed.")
+            else:
+                run(base_cmd + ["--no-nvram", "--removable"], dry_run)
+                log_print("[INFO] Installed UEFI fallback bootloader at EFI/BOOT/BOOTX64.EFI.")
+
+        # On single-boot only, also write removable fallback EFI/BOOT/BOOTX64.EFI for picky UEFI firmware
+        if install_type == "single-boot":
+            if dry_run:
+                log_print("[CMD] chroot (single-boot fallback) grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram")
+            else:
+                fallback = target / "boot/efi/EFI/BOOT/BOOTX64.EFI"
+                if not fallback.exists():
+                    run([
+                        "chroot", str(target), "grub-install",
+                        "--target=x86_64-efi", "--efi-directory=/boot/efi",
+                        "--removable", "--no-nvram",
+                    ], dry_run, check=False)
+    else:
+        if not disk:
+            raise ValueError("Legacy BIOS bootloader installation requires an explicit target disk path (e.g. /dev/sda).")
+        try:
+            run(["chroot", str(target), "grub-install", "--target=i386-pc", "--recheck", disk], dry_run)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                f"BIOS grub-install failed on {disk} (exit {exc.returncode}). "
+                "If this disk uses GPT, create a 2 MiB unformatted 'bios_grub' partition before retrying."
+            ) from exc
+
+
 def verify_bootloader(target: Path, is_uefi: bool, efi_part: str | None, dry_run: bool) -> None:
-    """Verify GRUB config and EFI binary exist before reporting success."""
+    """Verify GRUB config (contains menuentry), EFI binary, and NVRAM entry before reporting success."""
     grub_cfg = target / "boot/grub/grub.cfg"
     if dry_run:
-        log_print(f"[VERIFY] Dry-run bootloader check: would verify {grub_cfg}" + (
+        log_print(f"[VERIFY] Dry-run bootloader check: would verify {grub_cfg} contains menuentry" + (
             f" and {target}/boot/efi/EFI/SanOS/grubx64.efi" if (is_uefi and efi_part) else ""
         ))
         return
     if not grub_cfg.exists() or grub_cfg.stat().st_size == 0:
         raise RuntimeError(f"Bootloader verification failed: missing or empty {grub_cfg}")
+    cfg_text = grub_cfg.read_text(encoding="utf-8", errors="ignore")
+    if "menuentry " not in cfg_text:
+        raise RuntimeError(f"Bootloader verification failed: {grub_cfg} contains no boot menu entries.")
     if is_uefi and efi_part:
         efi_bin = target / "boot/efi/EFI/SanOS/grubx64.efi"
         fallback_bin = target / "boot/efi/EFI/BOOT/BOOTX64.EFI"
-        if not efi_bin.exists() and not fallback_bin.exists():
-            raise RuntimeError(f"UEFI verification failed: neither {efi_bin} nor {fallback_bin} found.")
+        valid_efi = (efi_bin.exists() and efi_bin.stat().st_size > 10240) or (
+            fallback_bin.exists() and fallback_bin.stat().st_size > 10240
+        )
+        if not valid_efi:
+            raise RuntimeError(f"UEFI verification failed: neither {efi_bin} nor {fallback_bin} is present and valid.")
+        if shutil.which("efibootmgr") and Path("/sys/firmware/efi/efivars").exists():
+            r = subprocess.run(["efibootmgr", "-v"], capture_output=True, text=True)
+            if r.returncode == 0 and "SanOS" in r.stdout:
+                log_print("[VERIFY] UEFI NVRAM entry 'SanOS' confirmed via efibootmgr.")
+            else:
+                log_print("[WARN] efibootmgr did not list a 'SanOS' NVRAM entry; fallback EFI binary path checked.")
     log_print("[VERIFY] Bootloader verification passed.")
 
 
@@ -130,9 +236,11 @@ def repair_bootloader(root_part: str, efi_part: str | None, disk: str, dry_run: 
     is_uefi = Path("/sys/firmware/efi").exists() or bool(efi_part)
     target = Path(tempfile.mkdtemp(prefix="sanos-repair-")) if not dry_run else Path("/mnt/sanos-repair")
     log_print(f"PROGRESS 10 Preparing bootloader repair on {root_part} ({'UEFI' if is_uefi else 'BIOS'})...")
+    efivars_mounted = False
     try:
         run(["mount", root_part, str(target)], dry_run)
         if efi_part:
+            validate_esp_partition(efi_part, dry_run)
             run(["mkdir", "-p", str(target / "boot/efi")], dry_run)
             run(["mount", efi_part, str(target / "boot/efi")], dry_run)
         for mp in ("proc", "sys", "dev", "dev/pts"):
@@ -142,20 +250,19 @@ def repair_bootloader(root_part: str, efi_part: str | None, disk: str, dry_run: 
                 run(["mount", "-t", "sysfs", "sysfs", str(target / mp)], dry_run)
             else:
                 run(["mount", "--bind", f"/{mp}", str(target / mp)], dry_run)
+        if is_uefi:
+            efivars_mounted = mount_efivars(target, dry_run)
 
         log_print("PROGRESS 50 Reinstalling GRUB bootloader...")
-        if is_uefi and efi_part:
-            run(["chroot", str(target), "grub-install", "--target=x86_64-efi",
-                 "--efi-directory=/boot/efi", "--bootloader-id=SanOS", "--recheck"], dry_run)
-        else:
-            if not disk:
-                raise ValueError("BIOS bootloader repair requires --disk.")
-            run(["chroot", str(target), "grub-install", "--target=i386-pc", "--recheck", disk], dry_run)
+        # Treat repair conservatively as dual-boot so we never overwrite another OS's BOOTX64.EFI
+        install_grub(target, is_uefi, efi_part, disk, install_type="dual-boot", dry_run=dry_run)
         run(["chroot", str(target), "update-grub"], dry_run)
         log_print("PROGRESS 85 Verifying repaired bootloader...")
         verify_bootloader(target, is_uefi, efi_part, dry_run)
     finally:
         if not dry_run:
+            if efivars_mounted:
+                subprocess.run(["umount", "-l", str(target / "sys/firmware/efi/efivars")], stderr=subprocess.DEVNULL)
             for mp in ("dev/pts", "dev", "sys", "proc", "boot/efi"):
                 p = target / mp
                 if p.exists():
@@ -344,6 +451,7 @@ def install_system(cfg: dict, dry_run: bool = False) -> int:
                       f"GRUB_DISABLE_OS_PROBER={'false' if install_type == 'dual-boot' else 'true'}")
 
         log_print("PROGRESS 75 Configuring user account, locales, and initramfs...")
+        efivars_mounted = False
         for mp in ("proc", "sys", "dev", "dev/pts"):
             if mp == "proc":
                 run(["mount", "-t", "proc", "proc", str(target / mp)], dry_run)
@@ -351,6 +459,8 @@ def install_system(cfg: dict, dry_run: bool = False) -> int:
                 run(["mount", "-t", "sysfs", "sysfs", str(target / mp)], dry_run)
             else:
                 run(["mount", "--bind", f"/{mp}", str(target / mp)], dry_run)
+        if is_uefi:
+            efivars_mounted = mount_efivars(target, dry_run)
 
         run(["chroot", str(target), "ln", "-sf", f"/usr/share/zoneinfo/{timezone}", "/etc/localtime"], dry_run)
         run(["chroot", str(target), "locale-gen"], dry_run, check=False)
@@ -380,12 +490,8 @@ def install_system(cfg: dict, dry_run: bool = False) -> int:
                 )
 
         log_print("PROGRESS 85 Installing and configuring GRUB bootloader...")
-        run(["chroot", str(target), "update-initramfs", "-u"], dry_run, check=False)
-        if is_uefi and efi_part:
-            run(["chroot", str(target), "grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi",
-                 "--bootloader-id=SanOS", "--recheck"], dry_run)
-        else:
-            run(["chroot", str(target), "grub-install", "--target=i386-pc", "--recheck", disk], dry_run)
+        run(["chroot", str(target), "update-initramfs", "-u", "-k", "all"], dry_run)
+        install_grub(target, is_uefi, efi_part, disk, install_type=install_type, dry_run=dry_run)
         run(["chroot", str(target), "update-grub"], dry_run)
 
         log_print("PROGRESS 95 Verifying bootloader installation...")
@@ -394,6 +500,8 @@ def install_system(cfg: dict, dry_run: bool = False) -> int:
         log_print("PROGRESS 98 Finalizing and unmounting...")
     finally:
         if not dry_run:
+            if locals().get("efivars_mounted"):
+                subprocess.run(["umount", "-l", str(target / "sys/firmware/efi/efivars")], stderr=subprocess.DEVNULL)
             for mp in ("dev/pts", "dev", "sys", "proc", "boot/efi", "home"):
                 p = target / mp
                 if p.exists():

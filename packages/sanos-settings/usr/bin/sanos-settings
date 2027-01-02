@@ -430,15 +430,101 @@ class SanOSSettingsWindow(Gtk.Window):
         b1.pack_start(apply_b, False, False, 0)
         box.pack_start(f1, False, False, 0)
 
-    # 2. Display
+    # 2. Display (Per-monitor resolution, refresh rate & scaling 100%-200%)
     def _page_display(self, box):
-        cmd = ["wlr-randr"] if is_wayland() else ["xrandr"]
-        rc, out = run_cmd(cmd)
-        f, b = card("Connected Displays", f"Backend: {'Wayland (wlr-randr)' if is_wayland() else 'X11 (xrandr)'}")
-        b.pack_start(output_box(out or "No display info available.", 220), False, False, 0)
+        info_out = {"backend": "wayland" if is_wayland() else "x11", "tool": "none", "outputs": [], "raw": ""}
+        if shutil.which("sanos-displayctl"):
+            rc, jout = run_cmd(["sanos-displayctl", "list"])
+            if rc == 0 and jout.strip():
+                try:
+                    import json as _json
+                    info_out = _json.loads(jout)
+                except Exception:
+                    pass
+
+        f, b = card(
+            "Display Resolution & Scaling",
+            f"Backend: {info_out.get('backend', 'unknown').title()} ({info_out.get('tool', 'none')}) · "
+            "Scales text/DPI crisply without blurriness where supported.",
+        )
+        outputs = info_out.get("outputs") or []
+        if not outputs:
+            b.pack_start(Gtk.Label(label="No active monitor outputs detected in this environment.", xalign=0), False, False, 0)
+        for out in outputs:
+            row_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            row_card.get_style_context().add_class("sanos-card")
+            hdr = Gtk.Label(xalign=0)
+            hdr.set_markup(
+                f"<b>{GLib.markup_escape_text(out['name'])}</b>  "
+                f"<small>Current: {out.get('current_mode') or 'auto'} @ {out.get('current_rate') or '?'} Hz · "
+                f"Scale {int(round(float(out.get('scale', 1.0)) * 100))}%</small>"
+            )
+            row_card.pack_start(hdr, False, False, 0)
+
+            g = Gtk.Grid(column_spacing=10, row_spacing=6)
+            seen_modes = []
+            for m in out.get("modes", []):
+                if m["mode"] not in seen_modes:
+                    seen_modes.append(m["mode"])
+            mode_cb = Gtk.ComboBoxText()
+            for md in seen_modes:
+                mode_cb.append(md, md)
+            mode_cb.set_active_id(out.get("current_mode") or (seen_modes[0] if seen_modes else ""))
+
+            rate_cb = Gtk.ComboBoxText()
+            def _fill_rates(sel_mode, rcb=rate_cb, modes=out.get("modes", []), cur_r=out.get("current_rate", "")):
+                rcb.remove_all()
+                rates = []
+                for m in modes:
+                    if m["mode"] == sel_mode and m["rate"] not in rates:
+                        rates.append(m["rate"])
+                for rval in rates:
+                    rcb.append(rval, f"{rval} Hz")
+                if cur_r in rates:
+                    rcb.set_active_id(cur_r)
+                elif rates:
+                    rcb.set_active(0)
+            _fill_rates(mode_cb.get_active_id() or "")
+            mode_cb.connect("changed", lambda cb, fn=_fill_rates: fn(cb.get_active_id() or ""))
+
+            scale_cb = Gtk.ComboBoxText()
+            for sv in ("1.0", "1.25", "1.5", "1.75", "2.0"):
+                scale_cb.append(sv, f"{int(float(sv) * 100)}%")
+            cur_s = str(round(float(out.get("scale", 1.0)) * 4) / 4.0)
+            scale_cb.set_active_id(cur_s if cur_s in ("1.0", "1.25", "1.5", "1.75", "2.0") else "1.0")
+
+            apply_b = Gtk.Button(label="Apply")
+            apply_b.get_style_context().add_class("suggested-action")
+            def _apply_disp(_b, oname=out["name"], mc=mode_cb, rc_=rate_cb, sc=scale_cb):
+                cmd = ["sanos-displayctl", "apply", oname]
+                if mc.get_active_id():
+                    cmd += ["--mode", mc.get_active_id()]
+                if rc_.get_active_id():
+                    cmd += ["--rate", rc_.get_active_id()]
+                cmd += ["--scale", sc.get_active_id() or "1.0"]
+                ret, msg = run_cmd(cmd, timeout=8)
+                self._msg(msg or ("Applied." if ret == 0 else "Display change failed."),
+                          Gtk.MessageType.INFO if ret == 0 else Gtk.MessageType.ERROR)
+                self.show_section("display")
+            apply_b.connect("clicked", _apply_disp)
+
+            g.attach(Gtk.Label(label="Resolution:", xalign=0), 0, 0, 1, 1)
+            g.attach(mode_cb, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="Refresh:", xalign=0), 2, 0, 1, 1)
+            g.attach(rate_cb, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="Scale:", xalign=0), 4, 0, 1, 1)
+            g.attach(scale_cb, 5, 0, 1, 1)
+            g.attach(apply_b, 6, 0, 1, 1)
+            row_card.pack_start(g, False, False, 0)
+            b.pack_start(row_card, False, False, 0)
+
+        h = Gtk.Box(spacing=8)
         btn = Gtk.Button(label="Refresh Display Info")
         btn.connect("clicked", lambda *_: self.show_section("display"))
-        b.pack_start(btn, False, False, 0)
+        h.pack_start(btn, False, False, 0)
+        b.pack_start(h, False, False, 0)
+        if info_out.get("raw"):
+            b.pack_start(output_box(info_out["raw"], 130), False, False, 0)
         box.pack_start(f, False, False, 0)
 
     # 3. Sound
@@ -596,62 +682,259 @@ class SanOSSettingsWindow(Gtk.Window):
 
         box.pack_start(sf, False, False, 0)
 
-    # 4. Network & Internet (Stage 6 Network & Device Center)
+    # 4. Network & Internet (Interactive Wi-Fi, Mobile Hotspot, VPN & Diagnostics)
     def _page_network(self, box):
-        f, b = card("Wi-Fi, Ethernet & VPN (NetworkManager)", "Saved Wi-Fi passwords are never displayed in plain text.")
+        f, b = card("Wi-Fi Networks (NetworkManager)", "Saved Wi-Fi passwords are never displayed in plain text.")
         hb = Gtk.Box(spacing=8)
         wifi_on = Gtk.Button(label="Enable Wi-Fi")
         wifi_on.connect("clicked", lambda *_: (run_cmd(["nmcli", "radio", "wifi", "on"]), self.show_section("network")))
         wifi_off = Gtk.Button(label="Disable Wi-Fi")
         wifi_off.connect("clicked", lambda *_: (run_cmd(["nmcli", "radio", "wifi", "off"]), self.show_section("network")))
-        scan_b = Gtk.Button(label="Scan Wi-Fi")
-        scan_b.connect("clicked", lambda *_: self.show_section("network"))
+        scan_b = Gtk.Button(label="Refresh / Scan")
+        scan_b.connect("clicked", lambda *_: (run_cmd(["nmcli", "dev", "wifi", "rescan"], timeout=8), self.show_section("network")))
+        panel_b = Gtk.Button(label="Quick Wi-Fi Panel")
+        panel_b.connect("clicked", lambda *_: launch_app("sanos-wifi-panel"))
         nm_gui = Gtk.Button(label="Connection Editor")
         nm_gui.connect("clicked", lambda *_: launch_app("nm-connection-editor"))
-        for btn in (wifi_on, wifi_off, scan_b, nm_gui):
+        for btn in (wifi_on, wifi_off, scan_b, panel_b, nm_gui):
             hb.pack_start(btn, False, False, 0)
         b.pack_start(hb, False, False, 0)
-        _, out = run_cmd(["nmcli", "dev", "status"])
-        _, wifi_list = run_cmd(["nmcli", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
-        _, ips = run_cmd(["ip", "-brief", "addr"])
-        b.pack_start(output_box(f"--- Devices ---\n{out}\n\n--- Nearby Wi-Fi ---\n{wifi_list or 'No Wi-Fi adapter or scan unavailable.'}\n\n--- IP Addresses ---\n{ips}", 190), False, False, 0)
+
+        _, dev_out = run_cmd(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION,DEVICE", "dev"])
+        wifi_ifaces = [ln.split(":")[3] for ln in dev_out.splitlines() if ln.startswith("wifi:") and len(ln.split(":")) >= 4]
+        if not wifi_ifaces:
+            rf_msg = ""
+            if shutil.which("rfkill"):
+                _, rf = run_cmd(["rfkill", "list", "wifi"])
+                if rf:
+                    rf_msg = f"\nRF-kill: {rf}"
+            b.pack_start(Gtk.Label(
+                label="No Wi-Fi adapter detected. Check drivers/firmware in Driver Centre (Broadcom/Realtek/Intel AX may need non-free-firmware)." + rf_msg,
+                xalign=0, wrap=True,
+            ), False, False, 0)
+        else:
+            _, saved_raw = run_cmd(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+            saved = {ln.split(":", 1)[0] for ln in saved_raw.splitlines() if ln.endswith(":802-11-wireless")}
+            _, wifi_raw = run_cmd(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
+            seen = set()
+            nets = []
+            for ln in wifi_raw.splitlines():
+                p = ln.split(":")
+                if len(p) >= 4 and p[1].strip() and p[1].strip() not in seen:
+                    seen.add(p[1].strip())
+                    nets.append((p[0] == "*", p[1].strip(), int(p[2]) if p[2].isdigit() else 0, p[3].strip()))
+            nets.sort(key=lambda r: (not r[0], -r[2]))
+            if not nets:
+                b.pack_start(Gtk.Label(label="No nearby Wi-Fi networks found. Click Refresh / Scan to try again.", xalign=0), False, False, 0)
+            for in_use, ssid, sig, sec in nets[:12]:
+                r = Gtk.Box(spacing=8)
+                badge = " (Connected)" if in_use else (" (Saved)" if ssid in saved else "")
+                r.pack_start(Gtk.Label(label=f"{ssid}{badge}  —  {sig}%  ·  {sec or 'Open'}", xalign=0), True, True, 0)
+                if in_use:
+                    db = Gtk.Button(label="Disconnect")
+                    db.connect("clicked", lambda *_, s=ssid: (run_cmd(["nmcli", "connection", "down", s]), self.show_section("network")))
+                    r.pack_end(db, False, False, 0)
+                else:
+                    cb = Gtk.Button(label="Connect")
+                    cb.get_style_context().add_class("suggested-action")
+                    def _wifi_conn(_b, s=ssid, security=sec, is_saved=(ssid in saved)):
+                        if is_saved:
+                            ret, msg = run_cmd(["nmcli", "connection", "up", s], timeout=20)
+                        elif security and security != "--":
+                            dlg = Gtk.Dialog(title=f"Connect to {s}", transient_for=self, modal=True)
+                            dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Connect", Gtk.ResponseType.OK)
+                            ca = dlg.get_content_area()
+                            ca.set_border_width(12)
+                            ca.set_spacing(6)
+                            ca.pack_start(Gtk.Label(label=f"Password for '{s}':", xalign=0), False, False, 0)
+                            pe = Gtk.Entry()
+                            pe.set_visibility(False)
+                            ca.pack_start(pe, False, False, 0)
+                            show_c = Gtk.CheckButton(label="Show password")
+                            show_c.connect("toggled", lambda w: pe.set_visibility(w.get_active()))
+                            ca.pack_start(show_c, False, False, 0)
+                            dlg.show_all()
+                            pw = pe.get_text() if dlg.run() == Gtk.ResponseType.OK else None
+                            dlg.destroy()
+                            if pw is None:
+                                return
+                            ret, msg = run_cmd(["nmcli", "dev", "wifi", "connect", s, "password", pw], timeout=25)
+                        else:
+                            ret, msg = run_cmd(["nmcli", "dev", "wifi", "connect", s], timeout=20)
+                        if ret != 0:
+                            self._msg(f"Wi-Fi connection failed:\n{msg}", Gtk.MessageType.ERROR)
+                        self.show_section("network")
+                    cb.connect("clicked", _wifi_conn)
+                    r.pack_end(cb, False, False, 0)
+                if ssid in saved:
+                    fb = Gtk.Button(label="Forget")
+                    fb.connect("clicked", lambda *_, s=ssid: (run_cmd(["nmcli", "connection", "delete", s]), self.show_section("network")))
+                    r.pack_end(fb, False, False, 0)
+                b.pack_start(r, False, False, 0)
         box.pack_start(f, False, False, 0)
 
-        f2, b2 = card("VPN, Hotspot, Diagnostics & History", "Uses NetworkManager profiles and systemd-resolved/DNS status.")
+        # Mobile Hotspot card (real NetworkManager hotspot + AP+STA capability check)
+        f_hs, b_hs = card("Mobile Hotspot", "Share your internet connection over Wi-Fi using NetworkManager.")
+        ap_sta_note = "No Wi-Fi adapter detected; hotspot requires a wireless interface with AP mode support."
+        hs_supported = False
+        if wifi_ifaces:
+            hs_supported = True
+            if shutil.which("iw"):
+                _, iw_out = run_cmd(["iw", "list"])
+                has_ap = "* AP" in iw_out
+                has_combo = "AP" in iw_out and "managed" in iw_out and "valid interface combinations" in iw_out.lower()
+                if not has_ap:
+                    hs_supported = False
+                    ap_sta_note = "Your Wi-Fi driver does not report AP (hotspot) mode support."
+                elif not has_combo:
+                    ap_sta_note = "Adapter supports AP mode, but simultaneous Wi-Fi client + hotspot may not be supported (use Ethernet uplink if Wi-Fi disconnects)."
+                else:
+                    ap_sta_note = f"Adapter {wifi_ifaces[0]} supports AP mode."
+            else:
+                ap_sta_note = f"Adapter {wifi_ifaces[0]} present (install 'iw' for detailed AP+STA capability check)."
+        b_hs.pack_start(Gtk.Label(label=ap_sta_note, xalign=0, wrap=True), False, False, 0)
+
+        hg = Gtk.Grid(column_spacing=10, row_spacing=6)
+        hs_ssid = Gtk.Entry()
+        hs_ssid.set_text(str(self.cfg.get("hotspot_ssid", "SanOS-Hotspot")))
+        hs_pw = Gtk.Entry()
+        hs_pw.set_visibility(False)
+        hs_pw.set_placeholder_text("Minimum 8 characters")
+        hs_band = Gtk.ComboBoxText()
+        hs_band.append("bg", "2.4 GHz (Broad compatibility)")
+        hs_band.append("a", "5 GHz (Faster, shorter range)")
+        hs_band.set_active_id(str(self.cfg.get("hotspot_band", "bg")))
+        hg.attach(Gtk.Label(label="Hotspot Name (SSID):", xalign=0), 0, 0, 1, 1)
+        hg.attach(hs_ssid, 1, 0, 1, 1)
+        hg.attach(Gtk.Label(label="Password:", xalign=0), 0, 1, 1, 1)
+        hg.attach(hs_pw, 1, 1, 1, 1)
+        hg.attach(Gtk.Label(label="Frequency Band:", xalign=0), 0, 2, 1, 1)
+        hg.attach(hs_band, 1, 2, 1, 1)
+        b_hs.pack_start(hg, False, False, 0)
+
+        hs_btns = Gtk.Box(spacing=8)
+        hs_start = Gtk.Button(label="Enable Hotspot")
+        hs_start.get_style_context().add_class("suggested-action")
+        hs_start.set_sensitive(hs_supported)
+        def _start_hs(_b):
+            ssid_v = hs_ssid.get_text().strip() or "SanOS-Hotspot"
+            pw_v = hs_pw.get_text()
+            if len(pw_v) < 8:
+                self._msg("Hotspot password must be at least 8 characters.", Gtk.MessageType.WARNING)
+                return
+            self.cfg["hotspot_ssid"] = ssid_v
+            self.cfg["hotspot_band"] = hs_band.get_active_id() or "bg"
+            self._apply_cfg()
+            ret, msg = run_cmd([
+                "nmcli", "dev", "wifi", "hotspot",
+                "ifname", wifi_ifaces[0],
+                "con-name", "SanOS-Hotspot",
+                "ssid", ssid_v,
+                "band", hs_band.get_active_id() or "bg",
+                "password", pw_v,
+            ], timeout=20)
+            self._msg(msg or ("Hotspot started." if ret == 0 else "Failed to start hotspot."),
+                      Gtk.MessageType.INFO if ret == 0 else Gtk.MessageType.ERROR)
+            self.show_section("network")
+        hs_start.connect("clicked", _start_hs)
+        hs_stop = Gtk.Button(label="Disable Hotspot")
+        hs_stop.connect("clicked", lambda *_: (run_cmd(["nmcli", "connection", "down", "SanOS-Hotspot"]), self.show_section("network")))
+        hs_btns.pack_start(hs_start, False, False, 0)
+        hs_btns.pack_start(hs_stop, False, False, 0)
+        b_hs.pack_start(hs_btns, False, False, 0)
+
+        if wifi_ifaces and shutil.which("iw"):
+            _, sta_out = run_cmd(["iw", "dev", wifi_ifaces[0], "station", "dump"])
+            if sta_out.strip():
+                b_hs.pack_start(output_box(f"--- Connected Clients ---\n{sta_out}", 100), False, False, 0)
+        box.pack_start(f_hs, False, False, 0)
+
+        f2, b2 = card("VPN, Diagnostics & Connection History", "Uses NetworkManager profiles and DNS/routing status.")
         _, conns = run_cmd(["nmcli", "-f", "NAME,TYPE,ACTIVE,TIMESTAMP-REAL", "connection", "show"])
-        vpn_lines = [ln for ln in conns.splitlines() if "vpn" in ln.lower() or "wireguard" in ln.lower()]
+        _, ips = run_cmd(["ip", "-brief", "addr"])
         _, diag_conn = run_cmd(["nmcli", "networking", "connectivity"])
         _, route_out = run_cmd(["ip", "route", "show", "default"])
         b2.pack_start(output_box(
             f"Connectivity: {diag_conn or 'unknown'}\nDefault Route: {route_out or 'none'}\n\n"
-            f"--- VPN Profiles ---\n{chr(10).join(vpn_lines) or 'None configured (add in Connection Editor).'}\n\n"
-            f"--- Connection History ---\n{conns or 'Unavailable.'}",
-            170,
+            f"--- IP Addresses ---\n{ips}\n\n--- Saved Connections ---\n{conns or 'Unavailable.'}",
+            160,
         ), False, False, 0)
-        hb2 = Gtk.Box(spacing=8)
-        hs_b = Gtk.Button(label="Start Mobile Hotspot (Wi-Fi)")
-        hs_b.connect("clicked", lambda *_: launch_app("nm-connection-editor"))
         diag_b = Gtk.Button(label="Run Health Check")
         diag_b.connect("clicked", lambda *_: launch_app("sanos-health"))
-        hb2.pack_start(hs_b, False, False, 0)
-        hb2.pack_start(diag_b, False, False, 0)
-        b2.pack_start(hb2, False, False, 0)
+        b2.pack_start(diag_b, False, False, 0)
         box.pack_start(f2, False, False, 0)
 
-    # 5. Bluetooth
+    # 5. Bluetooth Control Centre (BlueZ interactive scan, pair, connect, disconnect, remove)
     def _page_bluetooth(self, box):
-        f, b = card("Bluetooth (BlueZ)", "Control adapter power and view paired devices.")
-        hb = Gtk.Box(spacing=10)
+        f, b = card("Bluetooth Control Centre (BlueZ)", "Manage adapter power, scan for nearby devices, pair, connect, and remove peripherals.")
+        rc_show, show_out = run_cmd(["bluetoothctl", "show"])
+        no_adapter = rc_show != 0 or "No default controller" in show_out
+
+        hb = Gtk.Box(spacing=8)
         on_b = Gtk.Button(label="Power On")
+        on_b.set_sensitive(not no_adapter)
         on_b.connect("clicked", lambda *_: (run_cmd(["bluetoothctl", "power", "on"]), self.show_section("bluetooth")))
         off_b = Gtk.Button(label="Power Off")
+        off_b.set_sensitive(not no_adapter)
         off_b.connect("clicked", lambda *_: (run_cmd(["bluetoothctl", "power", "off"]), self.show_section("bluetooth")))
-        hb.pack_start(on_b, False, False, 0)
-        hb.pack_start(off_b, False, False, 0)
+        scan_b = Gtk.Button(label="Scan Nearby (6s)")
+        scan_b.get_style_context().add_class("suggested-action")
+        scan_b.set_sensitive(not no_adapter)
+        def _bt_scan(_b):
+            run_cmd(["bluetoothctl", "--timeout", "6", "scan", "on"], timeout=10)
+            self.show_section("bluetooth")
+        scan_b.connect("clicked", _bt_scan)
+        ref_b = Gtk.Button(label="Refresh")
+        ref_b.connect("clicked", lambda *_: self.show_section("bluetooth"))
+        for btn in (on_b, off_b, scan_b, ref_b):
+            hb.pack_start(btn, False, False, 0)
         b.pack_start(hb, False, False, 0)
-        _, out = run_cmd(["bluetoothctl", "show"])
-        _, devs = run_cmd(["bluetoothctl", "devices"])
-        b.pack_start(output_box(f"{out}\n\n--- Devices ---\n{devs or 'None found.'}", 220), False, False, 0)
+
+        if no_adapter:
+            b.pack_start(Gtk.Label(
+                label="No Bluetooth adapter detected on this device or virtual machine. Bluetooth controls stay disabled until a supported adapter is connected.",
+                xalign=0, wrap=True,
+            ), False, False, 0)
+            box.pack_start(f, False, False, 0)
+            return
+
+        _, devs_raw = run_cmd(["bluetoothctl", "devices"])
+        _, paired_raw = run_cmd(["bluetoothctl", "devices", "Paired"])
+        paired_macs = {ln.split()[1] for ln in paired_raw.splitlines() if len(ln.split()) >= 2 and ln.startswith("Device ")}
+        _, conn_raw = run_cmd(["bluetoothctl", "devices", "Connected"])
+        conn_macs = {ln.split()[1] for ln in conn_raw.splitlines() if len(ln.split()) >= 2 and ln.startswith("Device ")}
+
+        dev_lines = [ln for ln in devs_raw.splitlines() if ln.startswith("Device ")]
+        if not dev_lines:
+            b.pack_start(Gtk.Label(label="No Bluetooth devices discovered yet. Click 'Scan Nearby (6s)' with your device in pairing mode.", xalign=0, wrap=True), False, False, 0)
+        for ln in dev_lines[:20]:
+            parts = ln.split(" ", 2)
+            if len(parts) < 3:
+                continue
+            mac, name = parts[1], parts[2]
+            is_p, is_c = mac in paired_macs, mac in conn_macs
+            r = Gtk.Box(spacing=6)
+            status = "Connected" if is_c else ("Paired" if is_p else "Available")
+            r.pack_start(Gtk.Label(label=f"{name}  ({mac})  [{status}]", xalign=0), True, True, 0)
+            if not is_p:
+                pb = Gtk.Button(label="Pair")
+                pb.connect("clicked", lambda *_, m=mac: (run_cmd(["bluetoothctl", "pair", m], timeout=20), self.show_section("bluetooth")))
+                r.pack_end(pb, False, False, 0)
+            if is_c:
+                db = Gtk.Button(label="Disconnect")
+                db.connect("clicked", lambda *_, m=mac: (run_cmd(["bluetoothctl", "disconnect", m], timeout=12), self.show_section("bluetooth")))
+                r.pack_end(db, False, False, 0)
+            else:
+                cb = Gtk.Button(label="Connect")
+                cb.connect("clicked", lambda *_, m=mac: (run_cmd(["bluetoothctl", "connect", m], timeout=15), self.show_section("bluetooth")))
+                r.pack_end(cb, False, False, 0)
+            if is_p:
+                rb = Gtk.Button(label="Remove")
+                rb.connect("clicked", lambda *_, m=mac: (run_cmd(["bluetoothctl", "remove", m], timeout=10), self.show_section("bluetooth")))
+                r.pack_end(rb, False, False, 0)
+            b.pack_start(r, False, False, 0)
+
+        b.pack_start(output_box(show_out, 110), False, False, 0)
         box.pack_start(f, False, False, 0)
 
     # 6. Devices (Printers, Scanners, External Storage, Nearby Discovery)
@@ -842,7 +1125,25 @@ class SanOSSettingsWindow(Gtk.Window):
         b.pack_start(va, False, False, 0)
         box.pack_start(f, False, False, 0)
 
-        f2, b2 = card("Native Assistive Tools", "Integrates genuine FOSS Linux tools (Orca, Onboard, KMag/XMag).")
+        f2, b2 = card("Native Assistive Tools", "Integrates built-in SanOS Magnifier plus optional FOSS tools (Orca, Onboard, KMag/XMag).")
+        mag_row = Gtk.Box(spacing=8)
+        mag_row.pack_start(Gtk.Label(label="SanOS Smooth Magnifier (Super+= / Super+- / Super+0):", xalign=0), True, True, 0)
+        mb_lens = Gtk.Button(label="Lens")
+        mb_lens.connect("clicked", lambda *_: launch_app("sanos-magnifier"))
+        mb_full = Gtk.Button(label="Full-Screen")
+        mb_full.connect("clicked", lambda *_: launch_app("sanos-magnifier --fullscreen"))
+        mag_row.pack_end(mb_full, False, False, 0)
+        mag_row.pack_end(mb_lens, False, False, 0)
+        b2.pack_start(mag_row, False, False, 0)
+
+        fm_row = Gtk.Box(spacing=8)
+        fm_row.pack_start(Gtk.Label(label="Magnifier follow mouse pointer:", xalign=0), True, True, 0)
+        fm_sw = Gtk.Switch()
+        fm_sw.set_active(bool(self.cfg.get("magnifier_follow_mouse", True)))
+        fm_sw.connect("notify::active", lambda s, _: (self.cfg.__setitem__("magnifier_follow_mouse", s.get_active()), self._apply_cfg()))
+        fm_row.pack_end(fm_sw, False, False, 0)
+        b2.pack_start(fm_row, False, False, 0)
+
         for label, binary, pkg in [
             ("Screen Reader (Orca)", "orca", "orca"),
             ("On-Screen Keyboard (Onboard)", "onboard", "onboard"),
@@ -1006,15 +1307,20 @@ class SanOSSettingsWindow(Gtk.Window):
             "Wine, Proton, DXVK, and VKD3D-Proton are kept optional to minimize RAM and disk usage.",
         )
         diag = (
-            f"Wine: {rt['wine_version']}  |  Proton Builds: {len(rt['proton_builds'])}  |  "
-            f"Vulkan: {rt['vulkan_summary']}\n"
+            f"Wine: {rt['wine_version']}  ({rt['wine_bin'] or 'no binary found'})\n"
+            f"Architecture: 64-bit={'Yes' if rt.get('wine_64bit') else 'No'}  |  32-bit={'Yes' if rt.get('wine_32bit') else 'No'}  |  "
+            f"Packages: {', '.join(rt.get('wine_packages') or []) or 'none'}\n"
+            f"Proton Builds: {len(rt['proton_builds'])}  |  Vulkan: {rt['vulkan_summary']}\n"
             f"DXVK: {'Yes' if rt['dxvk_present'] else 'No'}  |  "
             f"VKD3D-Proton: {'Yes' if rt['vkd3d_present'] else 'No'}  |  "
             f"Winetricks: {'Yes' if rt['winetricks'] else 'No'}  |  "
             f"Audio: {rt['audio']}  |  Gamepads: {len(rt['gamepads'])}"
         )
+        if rt.get("wine_note"):
+            diag += f"\nNote: {rt['wine_note']}"
         dl = Gtk.Label(label=diag, xalign=0)
         dl.set_line_wrap(True)
+        dl.set_selectable(True)
         b1.pack_start(dl, False, False, 0)
         brow = Gtk.Box(spacing=8)
         b_inst = Gtk.Button(label="Install EXE / MSI...")
@@ -1024,8 +1330,14 @@ class SanOSSettingsWindow(Gtk.Window):
         b_gm.connect("clicked", lambda *_: launch_app("sanos-win-installer --game"))
         b_gc = Gtk.Button(label="Gaming Centre")
         b_gc.connect("clicked", lambda *_: launch_app("sanos-gaming-centre"))
-        for btn in (b_inst, b_gm, b_gc):
+        b_ref = Gtk.Button(label="Refresh Status")
+        b_ref.connect("clicked", lambda *_: self.show_section("windows"))
+        for btn in (b_inst, b_gm, b_gc, b_ref):
             brow.pack_start(btn, False, False, 0)
+        if not rt["wine_installed"]:
+            b_getw = Gtk.Button(label="Install Wine")
+            b_getw.connect("clicked", lambda *_: launch_app("sanos-store --search wine"))
+            brow.pack_end(b_getw, False, False, 0)
         b1.pack_start(brow, False, False, 0)
         box.pack_start(f1, False, False, 0)
 
@@ -1058,7 +1370,7 @@ class SanOSSettingsWindow(Gtk.Window):
                 cdlg.format_secondary_text("User documents and game saves inside drive_c/users/ will be backed up first.")
                 if cdlg.run() == Gtk.ResponseType.YES:
                     pm.delete(slug, confirm=True, preserve_user_data=True)
-                    self.show_page("windows")
+                    self.show_section("windows")
                 cdlg.destroy()
             b_del.connect("clicked", _del_pfx)
             for btn in (b_rep, b_cfg, b_del):
@@ -1087,7 +1399,7 @@ class SanOSSettingsWindow(Gtk.Window):
             pm.create(ne.get_text().strip(), arch=na.get_active_id() or "win64",
                       win_ver=nv.get_active_id() or "win10", graphics=ng.get_active_id() or "wined3d",
                       init_with_wine=False) if ne.get_text().strip() else None,
-            self.show_page("windows"),
+            self.show_section("windows"),
         ))
         new_row.pack_start(ne, True, True, 0)
         new_row.pack_start(na, False, False, 0)
@@ -1118,7 +1430,7 @@ class SanOSSettingsWindow(Gtk.Window):
             b_l.connect("clicked", lambda *_, aid=a["id"]: launch_app(f"sanos-win-launch {aid}"))
             b_u = Gtk.Button(label="Remove")
             b_u.get_style_context().add_class("destructive-action")
-            b_u.connect("clicked", lambda *_, aid=a["id"]: (reg.remove(aid, preserve_user_data=True), self.show_page("windows")))
+            b_u.connect("clicked", lambda *_, aid=a["id"]: (reg.remove(aid, preserve_user_data=True), self.show_section("windows")))
             ar.pack_end(b_u, False, False, 0)
             ar.pack_end(b_l, False, False, 0)
             b3.pack_start(ar, False, False, 0)

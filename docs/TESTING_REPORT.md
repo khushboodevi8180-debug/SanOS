@@ -109,3 +109,14 @@ Every claim below reflects actual commands executed in this environment.
   - **Widget Gallery (`v19g-gallery.png`)**: Verified searchable 15-widget gallery with SVG icons, `Add to Desktop`, `Remove (1)`, `Restore Defaults`, `Widgets Visible` toggle; widgets stay behind normal windows (`Layer.BOTTOM`).
   - **Hide Widgets (`v19g-hidden.png`)**: Verified all 3 widgets disappeared cleanly and `sanos-widgets --host` exited.
 - **Not Yet Tested Live**: Audible startup sound playback (cloud QEMU has no audio output device attached), interactive `sanos-settings → Sound` screenshot, visual capture of Plymouth `"Restarting SanOS..."` / `"Shutting down SanOS..."` closing frame on `tty1`, physical battery/thermal sensors, live Open-Meteo weather fetch, MPRIS `playerctl` playback, and bare-metal GPU rendering (`GLES2`).
+
+## 8. SanOS 1.10 Major Bug Fixes & AMD-Class QEMU Verification (2027-01-02)
+
+- **Automated Checks**: `python3 scripts/test-apps.py` (including Section 14 and negative UEFI-without-ESP guard) & `bash scripts/test-security.sh` (`6/6`) — **ALL PASSED**.
+- **ISO Tested**: `output/SanOS-1.0-amd64.iso` (`1.1 GB`, SHA-256 `4b0a43105ea8d5b8c9624ad6f7619abe5ecf455feed6e630533bff4ca3a4813e`).
+- **QEMU AMD-Class Results**:
+  - `-cpu Opteron_G5 -smp 2 -m 2048`: stalled at SeaBIOS `Booting from ROM...` under TCG software emulation (no KVM).
+  - `-cpu EPYC-v1 -smp 2 -m 2048 -vga virtio` (`1280×800`, full `quiet splash`): booted cleanly through Plymouth (`v110b-50s.png`) directly into `sanos-live` Wayland desktop (`v110b-desktop.png`) with zero password prompt and **`0` failed systemd units**.
+  - **Metrics**: `model name: AMD EPYC Processor`; `33.100s` (kernel) + `1min 45.738s` (userspace) = `2min 18.839s` (`graphical.target` `1min 40.019s`); idle RAM **`429–435 / 1973 MB` (`1543 MB` available)**; `986 MB` ZRAM swap active (`0` used); `4%` idle CPU.
+  - **Verified Live**: `LibreOffice 26.8.3.1 680(Build:1)`, `iw version 6.9`, `LibreOffice` desktop shortcut, `enp0s2 ethernet connected`, `.exe` & `.msi` mapped to `sanos-win-installer.desktop`.
+- **Not Yet Tested Live**: Physical AMD A6 APU laptop hardware (`radeon`/`amdgpu` DRI), physical Wi-Fi radio / WPA / Mobile Hotspot client connections, physical Bluetooth pairing, Wine EXE/MSI runtime execution (Wine remains optional and not pre-installed in base ISO), live interactive disk wipe/UEFI NVRAM install onto a physical/QCOW2 target disk, live `sanos-clock`/`sanos-calendar` window screenshots (blocked by `bluetoothctl` wait on `tty9`), and `sanos-magnifier` live Wayland screen capture.

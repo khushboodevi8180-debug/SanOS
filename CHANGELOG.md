@@ -4,6 +4,47 @@ All notable changes to **SanOS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags correspond to automated GitHub Actions builds publishing `SanOS-1.0-amd64.iso`, `SanOS-Setup.exe`, and `SHA256SUMS`.
 
+## [1.10.0] - 2027-01-02
+
+### Fixed
+- **Bootloader Installation (UEFI & Legacy BIOS — `sanos-installer 2.1.0`)**:
+  - Bind-mounts host `/sys/firmware/efi/efivars` into chroot during both installation and `--repair-bootloader` so `efibootmgr` registers UEFI NVRAM entries cleanly.
+  - Validates the selected EFI System Partition is `vfat`/FAT32 (`blkid`) and mounted before running `grub-install`.
+  - Refuses to silently fall back to legacy BIOS `grub-install` when UEFI lacks an ESP; adds `--no-nvram` retry on dual-boot (preserving Windows' `EFI/BOOT/BOOTX64.EFI`) and `--no-nvram --removable` fallback on single-boot.
+  - Verifies `/boot/grub/grub.cfg` contains `menuentry`, EFI binaries are valid (`>10 KB`), checks `efibootmgr -v`, and treats `update-initramfs -u -k all` failures as errors.
+- **Windows `setup.exe` Launching & False "Wine not installed" (`sanos-centres 1.4.0`, `sanos-files 1.5.0`, `sanos-settings 1.6.0`)**:
+  - Added `find_wine_binary()` scanning `PATH` plus Debian/WineHQ alternate paths (`/usr/bin/wine-stable`, `/usr/lib/wine/wine64`, `/opt/wine-*/bin/wine`) and `dpkg-query` 32/64-bit diagnostics; reused in `sanos-win-launch` and `build_launch_cmd()`.
+  - Expanded `sanos-win.xml`, `sanos-win-installer.desktop`, and `postinst` with `application/vnd.microsoft.portable-executable`, `application/x-dosexec`, and `application/x-msdownload`.
+  - Safely `shlex.quote()`d paths in `sanos-files` and upgraded `launch_app()` in `sanos_config.py` to log failures to `~/.local/state/sanos/launch.log` and show desktop error notifications instead of silently failing.
+  - Fixed `AttributeError` crash in `sanos-settings` where the Windows Apps page called nonexistent `self.show_page("windows")` instead of `self.show_section("windows")`.
+- **Wayland Live Preview & Software-GPU Fallback (`sanos-desktop 1.6.0`)**:
+  - Preserved `v1.7.2` unprivileged `sanos-live` autologin + `v1.9.0` `WLR_RENDERER=pixman` VM crash fix and extended `sanos-session-wayland` to also fall back to `pixman` whenever `/dev/dri/renderD*` is absent.
+
+### Added
+- **AMD A6 / Legacy APU Detection & Tuning (`sanos_anim.py`)**: Detects CPU model (`AMD A4`/`A6`/`E1`/`E2`, `Celeron`, `Atom`, `Pentium`, `QEMU`/`virtual`), GPU driver (`/sys/class/drm/*/device/driver`), and DRI nodes to select `light` mode automatically.
+- **Display Scaling (`sanos-displayctl`) & Smooth Desktop Magnifier (`sanos-magnifier`)**:
+  - Interactive per-monitor Resolution, Refresh Rate, and Scaling (`100%`, `125%`, `150%`, `175%`, `200%`) in `Settings → Display` via `wlr-randr`/`xrandr` with crisp `Xft.dpi` sync.
+  - Native GTK3/Cairo Magnifier (`1.0x–4.0x`, eased zoom, mouse-follow, lens/fullscreen, Reduce Motion, `Super+=` / `Super+-` / `Super+0` shortcuts).
+- **Window Management & macOS Minimize/Restore Helpers (`sanos-workspacectl`, `sanos_anim.py`, `labwc/openbox rc.xml`)**: Added `minimize`, `restore`, `maximize`, `fullscreen`, 4-edge `snap`, `W-S-Up`/`W-S-Down`/`W-f` bindings, and hardware-aware `animate_minimize_window()` / `animate_restore_window()`.
+- **Interactive Wi-Fi (`sanos-wifi-panel`), Bluetooth Control Centre & Mobile Hotspot (`sanos-settings 1.6.0`, `iw`)**:
+  - Clicking Menu Bar Wi-Fi opens native `sanos-wifi-panel` (scan, signal icons, masked password dialog, connect/disconnect/forget, RF-kill & driver diagnostics).
+  - Full interactive Wi-Fi, Mobile Hotspot (`nmcli dev wifi hotspot`, `iw list` AP+STA check, band selector, station dump), and BlueZ Bluetooth (`Power`, `Scan 6s`, `Pair`, `Connect`, `Disconnect`, `Remove`) in Settings.
+- **Built-in Productivity Suite**:
+  - **LibreOffice `26.8.3.1`** (`Writer`, `Calc`, `Impress`, `Draw`, `Math`, `Base`, `GTK3`) pre-installed in ISO + `LibreOffice.desktop` shortcut.
+  - **SanOS Clock (`sanos-clock`)**: Digital, Cairo Analog, Alarms (local JSON + notifications), Timer, Stopwatch with laps, World Clock.
+  - **SanOS Calendar (`sanos-calendar`)**: Month/Week/Day views, local JSON event CRUD, reminders, `.ics` export.
+
+### Verified
+- `python3 scripts/test-apps.py` (including Section 14 checks and negative UEFI-without-ESP guard) & `bash scripts/test-security.sh` (`6/6`): **ALL PASSED**.
+- Live QEMU AMD `EPYC-v1` (`2` vCPU, `2048 MB` RAM, `virtio-vga`, full silent `quiet splash`):
+  - Booted cleanly through Plymouth (`v110b-50s.png`) directly into `sanos-live` Wayland desktop (`v110b-desktop.png`, `0` failed systemd units, `4%` CPU).
+  - RAM: **`429–435 MB` used / `1973 MB` total (`1543 MB` available)**, **`986 MB` ZRAM swap** active (`0` used).
+  - Boot time (2-core TCG): `33.100s` (kernel) + `1min 45.738s` (userspace) = `2min 18.839s` (`graphical.target` `1min 40.019s`).
+  - Confirmed `LibreOffice 26.8.3.1 680(Build:1)`, `iw version 6.9`, `enp0s2 ethernet connected`, and `.exe`/`.msi` → `sanos-win-installer.desktop`.
+- Rebuilt hybrid BIOS + UEFI ISO: `output/SanOS-1.0-amd64.iso` (`1.1 GB`, SHA-256 `4b0a43105ea8d5b8c9624ad6f7619abe5ecf455feed6e630533bff4ca3a4813e`).
+
+---
+
 ## [1.9.0] - 2027-01-02
 
 ### Added

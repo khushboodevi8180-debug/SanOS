@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""SanOS Quick Wi-Fi & Network Panel — Native Windows/macOS-style NetworkManager applet.
+
+Features:
+- Enable / disable Wi-Fi radio
+- List nearby Wi-Fi networks with signal strength & security indicator
+- Click to connect (with masked password dialog for secured networks)
+- Disconnect, reconnect saved networks, and forget saved profiles
+- Never displays saved Wi-Fi passwords in plain text
+- Honest RF-kill / missing adapter / driver diagnostics
+"""
+
+import shutil
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, launch_app
+
+
+def _run(cmd: list[str], timeout: int = 12) -> tuple[int, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def _signal_icon(sig: int) -> str:
+    if sig >= 75:
+        return "network-wireless-signal-excellent-symbolic"
+    if sig >= 50:
+        return "network-wireless-signal-good-symbolic"
+    if sig >= 25:
+        return "network-wireless-signal-ok-symbolic"
+    return "network-wireless-signal-weak-symbolic"
+
+
+class WifiPanelWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS Network & Wi-Fi")
+        self.set_default_size(420, 500)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("network-wireless-symbolic")
+        apply_gtk_theme()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_border_width(14)
+        self.add(root)
+
+        hdr = Gtk.Box(spacing=8)
+        t = Gtk.Label(xalign=0)
+        t.set_markup("<span size='large' weight='bold'>Wi-Fi &amp; Networks</span>")
+        hdr.pack_start(t, True, True, 0)
+
+        self.radio_sw = Gtk.Switch()
+        rc, rstate = _run(["nmcli", "radio", "wifi"])
+        self.radio_sw.set_active(rc == 0 and "enabled" in rstate.lower())
+        self.radio_sw.connect("notify::active", self._on_toggle_radio)
+        hdr.pack_end(self.radio_sw, False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        self.status_lbl = Gtk.Label(label="", xalign=0)
+        self.status_lbl.set_line_wrap(True)
+        self.status_lbl.set_opacity(0.78)
+        root.pack_start(self.status_lbl, False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sc.add(self.list_box)
+        root.pack_start(sc, True, True, 0)
+
+        foot = Gtk.Box(spacing=8)
+        ref_b = Gtk.Button(label="Refresh")
+        ref_b.connect("clicked", lambda *_: self.refresh(rescan=True))
+        set_b = Gtk.Button(label="Network Settings")
+        set_b.connect("clicked", lambda *_: launch_app("sanos-settings network"))
+        foot.pack_start(ref_b, False, False, 0)
+        foot.pack_end(set_b, False, False, 0)
+        root.pack_end(foot, False, False, 0)
+
+        self.refresh(rescan=False)
+
+    def _on_toggle_radio(self, sw, _p):
+        _run(["nmcli", "radio", "wifi", "on" if sw.get_active() else "off"])
+        GLib.timeout_add(900, lambda: (self.refresh(rescan=False), False)[1])
+
+    def _ask_password(self, ssid: str) -> str | None:
+        dlg = Gtk.Dialog(title=f"Connect to {ssid}", transient_for=self, modal=True)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Connect", Gtk.ResponseType.OK)
+        ca = dlg.get_content_area()
+        ca.set_border_width(14)
+        ca.set_spacing(8)
+        ca.pack_start(Gtk.Label(label=f"Enter password for Wi-Fi network '{ssid}':", xalign=0), False, False, 0)
+        pe = Gtk.Entry()
+        pe.set_visibility(False)
+        pe.set_activates_default(True)
+        ca.pack_start(pe, False, False, 0)
+        chk = Gtk.CheckButton(label="Show password")
+        chk.connect("toggled", lambda w: pe.set_visibility(w.get_active()))
+        ca.pack_start(chk, False, False, 0)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        dlg.show_all()
+        pw = pe.get_text() if dlg.run() == Gtk.ResponseType.OK else None
+        dlg.destroy()
+        return pw
+
+    def _msg(self, text: str, err: bool = False):
+        d = Gtk.MessageDialog(
+            transient_for=self, modal=True,
+            message_type=Gtk.MessageType.ERROR if err else Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.OK, text=text,
+        )
+        d.run()
+        d.destroy()
+
+    def refresh(self, rescan: bool = False):
+        for ch in self.list_box.get_children():
+            self.list_box.remove(ch)
+
+        if not shutil.which("nmcli"):
+            self.status_lbl.set_text("NetworkManager (nmcli) is not available.")
+            return
+
+        # Honest Wi-Fi hardware & RF-kill check
+        _, devs = _run(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "dev"])
+        has_wifi = any(ln.startswith("wifi:") for ln in devs.splitlines())
+        if not has_wifi:
+            rf_txt = ""
+            if shutil.which("rfkill"):
+                _, rf = _run(["rfkill", "list", "wifi"])
+                if rf:
+                    rf_txt = f"\nRF-kill: {rf}"
+            self.status_lbl.set_text(
+                "No Wi-Fi adapter detected. If your laptop uses Broadcom/Realtek/Intel AX hardware, "
+                "check drivers/firmware in Driver Centre or connect via Ethernet." + rf_txt
+            )
+            return
+
+        if rescan:
+            _run(["nmcli", "dev", "wifi", "rescan"], timeout=8)
+
+        _, saved_raw = _run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+        saved = {ln.split(":", 1)[0] for ln in saved_raw.splitlines() if ln.endswith(":802-11-wireless")}
+
+        rc, out = _run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"])
+        if rc != 0:
+            self.status_lbl.set_text(f"Scan failed: {out}")
+            return
+
+        self.status_lbl.set_text(f"{len(saved)} saved Wi-Fi profile(s). Saved passwords are never shown.")
+        seen = set()
+        rows = []
+        for ln in out.splitlines():
+            parts = ln.split(":")
+            if len(parts) < 4:
+                continue
+            in_use, ssid, sig_s, sec = parts[0] == "*", parts[1].strip(), parts[2].strip(), parts[3].strip()
+            if not ssid or ssid in seen:
+                continue
+            seen.add(ssid)
+            sig = int(sig_s) if sig_s.isdigit() else 0
+            rows.append((in_use, ssid, sig, sec))
+        rows.sort(key=lambda r: (not r[0], -r[2]))
+
+        if not rows:
+            self.list_box.pack_start(Gtk.Label(label="No Wi-Fi networks in range.", xalign=0), False, False, 0)
+
+        for in_use, ssid, sig, sec in rows:
+            card = Gtk.Box(spacing=8)
+            card.get_style_context().add_class("sanos-card")
+            card.set_border_width(8)
+            card.pack_start(Gtk.Image.new_from_icon_name(_signal_icon(sig), Gtk.IconSize.MENU), False, False, 0)
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            lbl = Gtk.Label(xalign=0)
+            badge = "  (Connected)" if in_use else ("  (Saved)" if ssid in saved else "")
+            lbl.set_markup(f"<b>{GLib.markup_escape_text(ssid)}</b>{badge}")
+            sub = Gtk.Label(label=f"Signal {sig}% · {sec or 'Open'}", xalign=0)
+            sub.set_opacity(0.68)
+            vb.pack_start(lbl, False, False, 0)
+            vb.pack_start(sub, False, False, 0)
+            card.pack_start(vb, True, True, 0)
+
+            if in_use:
+                db = Gtk.Button(label="Disconnect")
+                db.connect("clicked", lambda *_, s=ssid: (_run(["nmcli", "connection", "down", s]), self.refresh()))
+                card.pack_end(db, False, False, 0)
+            else:
+                cb = Gtk.Button(label="Connect")
+                cb.get_style_context().add_class("suggested-action")
+                def _connect(_b, s=ssid, security=sec, is_saved=(ssid in saved)):
+                    if is_saved:
+                        ret, msg = _run(["nmcli", "connection", "up", s], timeout=20)
+                    elif security and security != "--":
+                        pw = self._ask_password(s)
+                        if pw is None:
+                            return
+                        ret, msg = _run(["nmcli", "dev", "wifi", "connect", s, "password", pw], timeout=25)
+                    else:
+                        ret, msg = _run(["nmcli", "dev", "wifi", "connect", s], timeout=20)
+                    if ret != 0:
+                        self._msg(f"Failed to connect to '{s}':\n{msg}", err=True)
+                    self.refresh()
+                cb.connect("clicked", _connect)
+                card.pack_end(cb, False, False, 0)
+
+            if ssid in saved:
+                fb = Gtk.Button(label="Forget")
+                fb.connect("clicked", lambda *_, s=ssid: (_run(["nmcli", "connection", "delete", s]), self.refresh()))
+                card.pack_end(fb, False, False, 0)
+            self.list_box.pack_start(card, False, False, 0)
+
+        self.list_box.show_all()
+
+
+def main():
+    w = WifiPanelWindow()
+    w.connect("destroy", Gtk.main_quit)
+    w.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

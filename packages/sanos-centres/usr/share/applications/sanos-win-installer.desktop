@@ -6,7 +6,7 @@ Icon=sanos-exe
 Terminal=false
 Type=Application
 Categories=System;Utility;Windows;
-MimeType=application/x-ms-dos-executable;application/x-msi;application/x-msdownload;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-dosexec;application/x-msdownload;application/x-msi;
 StartupWMClass=sanos-win-installer
 Actions=Manage;
 

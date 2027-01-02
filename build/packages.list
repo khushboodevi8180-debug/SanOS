@@ -128,6 +128,7 @@ network-manager
 network-manager-gnome
 wpasupplicant
 wireless-tools
+iw
 rfkill
 bluez
 bluez-tools
@@ -188,3 +189,12 @@ zip
 unzip
 p7zip-full
 htop
+
+# Office suite (LibreOffice — full FOSS productivity)
+libreoffice-writer
+libreoffice-calc
+libreoffice-impress
+libreoffice-draw
+libreoffice-math
+libreoffice-base
+libreoffice-gtk3

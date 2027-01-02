@@ -107,6 +107,19 @@ if ! sudo chroot "$CHROOT" dpkg -s librsvg2-common >/dev/null 2>&1; then
 fi
 sudo chroot "$CHROOT" /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders --update-cache >/dev/null 2>&1 || true
 
+# Ensure iw (Wi-Fi AP+STA hotspot diagnostics) and LibreOffice suite (Writer/Calc/Impress/Draw/Math/Base/GTK3)
+_EXTRA_PKGS=""
+for _p in iw libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw libreoffice-math libreoffice-base libreoffice-gtk3; do
+  if ! sudo chroot "$CHROOT" dpkg -s "$_p" >/dev/null 2>&1; then
+    _EXTRA_PKGS="$_EXTRA_PKGS $_p"
+  fi
+done
+if [ -n "$_EXTRA_PKGS" ]; then
+  sudo chroot "$CHROOT" apt-get update -qq
+  # shellcheck disable=SC2086
+  sudo chroot "$CHROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $_EXTRA_PKGS
+fi
+
 # Fix Papirus icon theme fallback: Debian installs Adwaita (not breeze-dark/breeze),
 # so without this every symbolic icon falls back to gray squares.
 for _tdir in "$CHROOT/usr/share/icons/Papirus-Dark" "$CHROOT/usr/share/icons/Papirus-Light"; do

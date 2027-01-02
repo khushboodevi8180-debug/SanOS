@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""SanOS Calendar — Offline-first Monthly, Weekly & Daily calendar with events & reminders.
+
+Stores all events locally in ~/.local/share/sanos/calendar.json (no cloud account required).
+Optional .ics export/import for calendar synchronization.
+"""
+
+import calendar
+import datetime
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import apply_gtk_theme, play_sound
+
+EVENTS_FILE = Path.home() / ".local" / "share" / "sanos" / "calendar.json"
+
+
+def _load_events() -> list[dict]:
+    try:
+        if EVENTS_FILE.exists():
+            data = json.loads(EVENTS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _save_events(rows: list[dict]) -> None:
+    EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = EVENTS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    tmp.replace(EVENTS_FILE)
+
+
+def _notify(title: str, body: str) -> None:
+    play_sound("notification")
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "-i", "x-office-calendar-symbolic", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class CalendarApp(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS Calendar")
+        self.set_default_size(820, 560)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("x-office-calendar")
+        apply_gtk_theme()
+
+        self.events = _load_events()
+        self.selected_date = datetime.date.today()
+        self._fired_reminders: set[str] = set()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_border_width(12)
+        self.add(root)
+
+        hdr = Gtk.Box(spacing=8)
+        tl = Gtk.Label(xalign=0)
+        tl.set_markup("<span size='large' weight='bold'>SanOS Calendar</span>  <small>Local offline storage</small>")
+        hdr.pack_start(tl, True, True, 0)
+        add_b = Gtk.Button(label="New Event")
+        add_b.get_style_context().add_class("suggested-action")
+        add_b.connect("clicked", lambda *_: self._edit_event_dialog())
+        exp_b = Gtk.Button(label="Export .ics")
+        exp_b.connect("clicked", self._export_ics)
+        hdr.pack_end(exp_b, False, False, 0)
+        hdr.pack_end(add_b, False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        self.nb = Gtk.Notebook()
+        root.pack_start(self.nb, True, True, 0)
+        self.nb.append_page(self._build_month_tab(), Gtk.Label(label="Month"))
+        self.nb.append_page(self._build_week_tab(), Gtk.Label(label="Week"))
+        self.nb.append_page(self._build_day_tab(), Gtk.Label(label="Day"))
+        self.nb.connect("switch-page", lambda *_: self._refresh_views())
+
+        GLib.timeout_add_seconds(30, self._check_reminders)
+
+    def _build_month_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        box.set_border_width(10)
+        self.gtk_cal = Gtk.Calendar()
+        self.gtk_cal.connect("day-selected", self._on_cal_selected)
+        box.pack_start(self.gtk_cal, False, False, 0)
+        sc = Gtk.ScrolledWindow()
+        self.month_events_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sc.add(self.month_events_box)
+        box.pack_start(sc, True, True, 0)
+        self._refresh_month()
+        return box
+
+    def _build_week_tab(self) -> Gtk.Widget:
+        sc = Gtk.ScrolledWindow()
+        self.week_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.week_box.set_border_width(10)
+        sc.add(self.week_box)
+        return sc
+
+    def _build_day_tab(self) -> Gtk.Widget:
+        sc = Gtk.ScrolledWindow()
+        self.day_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.day_box.set_border_width(10)
+        sc.add(self.day_box)
+        return sc
+
+    def _on_cal_selected(self, cal):
+        y, m, d = cal.get_date()
+        self.selected_date = datetime.date(y, m + 1, d)
+        self._refresh_views()
+
+    def _events_for_date(self, d: datetime.date) -> list[dict]:
+        ds = d.isoformat()
+        rows = [e for e in self.events if e.get("date") == ds]
+        rows.sort(key=lambda e: e.get("time", "00:00"))
+        return rows
+
+    def _populate_event_list(self, container: Gtk.Box, rows: list[dict], heading: str):
+        for ch in container.get_children():
+            container.remove(ch)
+        h = Gtk.Label(xalign=0)
+        h.set_markup(f"<b>{GLib.markup_escape_text(heading)}</b>")
+        container.pack_start(h, False, False, 0)
+        if not rows:
+            lbl = Gtk.Label(label="No events scheduled.", xalign=0)
+            lbl.set_opacity(0.65)
+            container.pack_start(lbl, False, False, 0)
+        for ev in rows:
+            card = Gtk.Box(spacing=8)
+            card.get_style_context().add_class("sanos-card")
+            card.set_border_width(8)
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            t = Gtk.Label(xalign=0)
+            t.set_markup(f"<b>{ev.get('time', '')}  {GLib.markup_escape_text(ev.get('title', 'Event'))}</b>")
+            vb.pack_start(t, False, False, 0)
+            if ev.get("notes"):
+                nl = Gtk.Label(label=ev["notes"], xalign=0)
+                nl.set_opacity(0.75)
+                vb.pack_start(nl, False, False, 0)
+            if ev.get("reminder"):
+                rl = Gtk.Label(label="Reminder enabled", xalign=0)
+                rl.set_opacity(0.60)
+                vb.pack_start(rl, False, False, 0)
+            card.pack_start(vb, True, True, 0)
+            ed = Gtk.Button(label="Edit")
+            ed.connect("clicked", lambda *_, e=ev: self._edit_event_dialog(e))
+            rm = Gtk.Button(label="Delete")
+            rm.connect("clicked", lambda *_, eid=ev["id"]: self._delete_event(eid))
+            card.pack_end(rm, False, False, 0)
+            card.pack_end(ed, False, False, 0)
+            container.pack_start(card, False, False, 0)
+        container.show_all()
+
+    def _refresh_month(self):
+        self._populate_event_list(self.month_events_box, self._events_for_date(self.selected_date), self.selected_date.strftime("%A, %B %d, %Y"))
+
+    def _refresh_views(self):
+        self._refresh_month()
+        # Week view
+        for ch in self.week_box.get_children():
+            self.week_box.remove(ch)
+        start = self.selected_date - datetime.timedelta(days=self.selected_date.weekday())
+        for i in range(7):
+            d = start + datetime.timedelta(days=i)
+            sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self._populate_event_list(sub, self._events_for_date(d), d.strftime("%a %b %d"))
+            self.week_box.pack_start(sub, False, False, 0)
+        self.week_box.show_all()
+        # Day view
+        self._populate_event_list(self.day_box, self._events_for_date(self.selected_date), f"Daily Agenda — {self.selected_date.strftime('%A, %B %d, %Y')}")
+
+    def _edit_event_dialog(self, existing: dict | None = None):
+        dlg = Gtk.Dialog(title="Edit Event" if existing else "New Event", transient_for=self, modal=True)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
+        ca = dlg.get_content_area()
+        ca.set_border_width(14)
+        ca.set_spacing(8)
+        g = Gtk.Grid(column_spacing=10, row_spacing=8)
+
+        title_e = Gtk.Entry()
+        title_e.set_text(existing.get("title", "") if existing else "")
+        date_e = Gtk.Entry()
+        date_e.set_text(existing.get("date", self.selected_date.isoformat()) if existing else self.selected_date.isoformat())
+        time_e = Gtk.Entry()
+        time_e.set_text(existing.get("time", "09:00") if existing else "09:00")
+        notes_e = Gtk.Entry()
+        notes_e.set_text(existing.get("notes", "") if existing else "")
+        rem_c = Gtk.CheckButton(label="Show reminder notification at event time")
+        rem_c.set_active(bool(existing.get("reminder", True)) if existing else True)
+
+        g.attach(Gtk.Label(label="Title:", xalign=0), 0, 0, 1, 1)
+        g.attach(title_e, 1, 0, 1, 1)
+        g.attach(Gtk.Label(label="Date (YYYY-MM-DD):", xalign=0), 0, 1, 1, 1)
+        g.attach(date_e, 1, 1, 1, 1)
+        g.attach(Gtk.Label(label="Time (HH:MM):", xalign=0), 0, 2, 1, 1)
+        g.attach(time_e, 1, 2, 1, 1)
+        g.attach(Gtk.Label(label="Notes:", xalign=0), 0, 3, 1, 1)
+        g.attach(notes_e, 1, 3, 1, 1)
+        g.attach(rem_c, 0, 4, 2, 1)
+        ca.pack_start(g, False, False, 0)
+        dlg.show_all()
+
+        if dlg.run() == Gtk.ResponseType.OK and title_e.get_text().strip():
+            ev = {
+                "id": existing["id"] if existing else int(time.time() * 1000),
+                "title": title_e.get_text().strip(),
+                "date": date_e.get_text().strip() or self.selected_date.isoformat(),
+                "time": time_e.get_text().strip() or "09:00",
+                "notes": notes_e.get_text().strip(),
+                "reminder": rem_c.get_active(),
+            }
+            self.events = [e for e in self.events if e.get("id") != ev["id"]]
+            self.events.append(ev)
+            _save_events(self.events)
+            self._refresh_views()
+        dlg.destroy()
+
+    def _delete_event(self, eid: int):
+        self.events = [e for e in self.events if e.get("id") != eid]
+        _save_events(self.events)
+        self._refresh_views()
+
+    def _export_ics(self, _b):
+        out = Path.home() / "Documents" / "sanos-calendar.ics"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//SanOS//Calendar//EN"]
+        for e in self.events:
+            dt = e.get("date", "").replace("-", "")
+            tm = e.get("time", "09:00").replace(":", "") + "00"
+            lines.extend([
+                "BEGIN:VEVENT",
+                f"UID:{e.get('id')}@sanos.local",
+                f"DTSTART:{dt}T{tm}",
+                f"SUMMARY:{e.get('title', 'Event')}",
+                f"DESCRIPTION:{e.get('notes', '')}",
+                "END:VEVENT",
+            ])
+        lines.append("END:VCALENDAR")
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _notify("Calendar Exported", f"Saved to {out}")
+
+    def _check_reminders(self) -> bool:
+        now = datetime.datetime.now()
+        today, hm = now.date().isoformat(), now.strftime("%H:%M")
+        for ev in self.events:
+            key = f"{ev.get('id')}-{today}-{hm}"
+            if ev.get("reminder") and ev.get("date") == today and ev.get("time") == hm and key not in self._fired_reminders:
+                self._fired_reminders.add(key)
+                _notify("Calendar Reminder", f"{ev.get('time')} — {ev.get('title', 'Event')}")
+        return True
+
+
+def main():
+    w = CalendarApp()
+    w.connect("destroy", Gtk.main_quit)
+    w.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -401,12 +401,37 @@ def launch_app(cmd: str) -> None:
     if not cmd:
         return
     try:
-        subprocess.Popen(
+        log_file = STATE_DIR / "launch.log"
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        err_fh = open(log_file, "a", encoding="utf-8")
+        p = subprocess.Popen(
             cmd,
             shell=isinstance(cmd, str),
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=err_fh,
             start_new_session=True,
         )
-    except Exception:
-        pass
+        err_fh.close()
+        # Surface immediate failures (e.g. command not found) instead of silent no-op
+        try:
+            rc = p.wait(timeout=0.05)
+            if rc != 0 and shutil.which("notify-send"):
+                subprocess.Popen(
+                    ["notify-send", "-u", "critical", "-i", "dialog-error", "Application Launch Failed",
+                     f"Could not launch: {cmd[:80]} (exit {rc}). See ~/.local/state/sanos/launch.log."],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+        except subprocess.TimeoutExpired:
+            pass
+    except Exception as exc:
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            with open(STATE_DIR / "launch.log", "a", encoding="utf-8") as lf:
+                lf.write(f"Launch error ({cmd}): {exc}\n")
+        except Exception:
+            pass
+        if shutil.which("notify-send"):
+            subprocess.Popen(
+                ["notify-send", "-u", "critical", "-i", "dialog-error", "Application Launch Failed", str(exc)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )

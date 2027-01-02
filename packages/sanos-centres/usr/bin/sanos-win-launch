@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, "/usr/lib/sanos")
-from sanos_win_compat import WinAppRegistry, build_launch_cmd
+from sanos_win_compat import WinAppRegistry, build_launch_cmd, find_wine_binary
 
 
 def _notify(title: str, body: str, urgency: str = "normal") -> None:
@@ -43,7 +43,7 @@ def main():
         return 1
 
     runner = entry.get("runner", "wine")
-    if runner == "wine" and not (shutil.which("wine") or shutil.which("wine64")):
+    if runner == "wine" and not find_wine_binary():
         _notify(
             "Wine Not Installed",
             "Install Wine from SanOS App Store or Gaming Centre to run Windows apps.",

@@ -279,18 +279,20 @@ class FileTab(Gtk.Box):
         return [Path(model[r][5]) for r in rows]
 
     def _on_row_activated(self, tv, path, col):
+        import shlex
         row = self.store[path]
         target = Path(row[5])
+        qt = shlex.quote(str(target))
         if target.is_dir():
             self.navigate(target)
         elif target.suffix.lower() == ".apk":
-            launch_app(f'sanos-apk-installer "{target}"')
+            launch_app(f"sanos-apk-installer {qt}")
         elif target.suffix.lower() in (".exe", ".msi"):
-            launch_app(f'sanos-win-installer "{target}"')
+            launch_app(f"sanos-win-installer {qt}")
         elif target.suffix.lower() in (".deb", ".appimage"):
-            launch_app(f'sanos-store --open "{target}"')
+            launch_app(f"sanos-store --open {qt}")
         else:
-            launch_app(f'xdg-open "{target}"')
+            launch_app(f"xdg-open {qt}")
 
     def _on_button_press(self, tv, event):
         if event.button == 3:

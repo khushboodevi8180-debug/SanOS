@@ -15,7 +15,7 @@ from sanos_config import load_config
 
 
 def detect_hardware_tier() -> dict:
-    """Inspect real host hardware to choose an appropriate animation profile."""
+    """Inspect real host hardware (RAM, CPU cores/model, GPU driver, DRI node) to choose a profile."""
     ram_gb = 4.0
     try:
         for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
@@ -26,24 +26,47 @@ def detect_hardware_tier() -> dict:
     except Exception:
         pass
 
+    cpu_model = ""
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.lower().startswith("model name"):
+                cpu_model = line.split(":", 1)[1].strip()
+                break
+    except Exception:
+        pass
+
+    gpu_driver = "unknown"
+    try:
+        for drv in sorted(Path("/sys/class/drm").glob("card*/device/driver")):
+            if drv.is_symlink():
+                gpu_driver = drv.resolve().name
+                break
+    except Exception:
+        pass
+
     cpus = os.cpu_count() or 2
     dri_nodes = sorted(str(p) for p in Path("/dev/dri").glob("renderD*")) if Path("/dev/dri").exists() else []
-    has_gpu_accel = len(dri_nodes) > 0
+    has_gpu_accel = len(dri_nodes) > 0 and gpu_driver not in ("bochs-drm", "qxl", "vmwgfx")
+    low_cpu_tokens = ("amd a4", "amd a6", "amd e1", "amd e2", "amd c-", "athlon", "celeron", "atom", "pentium", "qemu", "virtual")
+    is_legacy_apu = any(tok in cpu_model.lower() for tok in low_cpu_tokens)
 
-    if ram_gb <= 2.5 or (cpus <= 2 and not has_gpu_accel):
+    if ram_gb <= 2.5 or (cpus <= 2 and not has_gpu_accel) or is_legacy_apu:
         tier = "light"
-        reason = f"Low-end profile ({ram_gb:.1f} GB RAM, {cpus} CPU, GPU accel: {'yes' if has_gpu_accel else 'no'})"
+        reason = f"Low-end/AMD A6-class profile ({ram_gb:.1f} GB RAM, {cpus} CPU, {cpu_model or 'unknown'}, driver={gpu_driver}, GPU accel={'yes' if has_gpu_accel else 'no'})"
     elif ram_gb >= 6.0 and has_gpu_accel:
         tier = "full"
-        reason = f"Full GPU-accelerated profile ({ram_gb:.1f} GB RAM, {cpus} CPU, {len(dri_nodes)} DRI node)"
+        reason = f"Full GPU-accelerated profile ({ram_gb:.1f} GB RAM, {cpus} CPU, driver={gpu_driver}, {len(dri_nodes)} DRI node)"
     else:
         tier = "standard"
-        reason = f"Balanced profile ({ram_gb:.1f} GB RAM, {cpus} CPU, GPU accel: {'yes' if has_gpu_accel else 'no'})"
+        reason = f"Balanced profile ({ram_gb:.1f} GB RAM, {cpus} CPU, driver={gpu_driver}, GPU accel={'yes' if has_gpu_accel else 'no'})"
 
     return {
         "tier": tier,
         "ram_gb": ram_gb,
         "cpus": cpus,
+        "cpu_model": cpu_model,
+        "gpu_driver": gpu_driver,
+        "is_legacy_apu": is_legacy_apu,
         "has_gpu_accel": has_gpu_accel,
         "dri_nodes": dri_nodes,
         "reason": reason,
@@ -268,3 +291,107 @@ def animate_launch_feedback(btn, cfg: dict | None, on_launch) -> None:
         return False
 
     GLib.timeout_add(36, _tick)
+
+
+def animate_minimize_window(win, dock_pos: str = "bottom", cfg: dict | None = None, on_done=None) -> None:
+    """Restrained macOS-inspired minimize transition gliding toward the Dock edge."""
+    from gi.repository import GLib
+
+    prof = effective_profile(cfg)
+    if not prof["enabled"] or prof["mode"] == "light":
+        try:
+            win.iconify()
+        except Exception:
+            pass
+        if on_done:
+            on_done()
+        return
+
+    try:
+        ox, oy = win.get_position()
+        w, h = win.get_size()
+        disp = win.get_display()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry() if mon else None
+        if geo:
+            if dock_pos == "left":
+                tx, ty = geo.x + 12, geo.y + geo.height // 2
+            elif dock_pos == "right":
+                tx, ty = geo.x + geo.width - 12, geo.y + geo.height // 2
+            else:
+                tx, ty = geo.x + geo.width // 2 - w // 4, geo.y + geo.height - 24
+        else:
+            tx, ty = ox, oy + 80
+    except Exception:
+        try:
+            win.iconify()
+        except Exception:
+            pass
+        if on_done:
+            on_done()
+        return
+
+    steps = max(4, min(10, prof["duration_ms"] // prof["frame_ms"]))
+    state = {"n": 0}
+
+    def _tick():
+        state["n"] += 1
+        t = ease_out_cubic(state["n"] / steps)
+        try:
+            win.set_opacity(max(0.05, 1.0 - t * 0.88))
+            win.move(int(ox + (tx - ox) * t * 0.35), int(oy + (ty - oy) * t * 0.35))
+        except Exception:
+            return False
+        if state["n"] >= steps:
+            try:
+                win.iconify()
+                win.set_opacity(1.0)
+                win.move(ox, oy)
+            except Exception:
+                pass
+            if on_done:
+                on_done()
+            return False
+        return True
+
+    GLib.timeout_add(prof["frame_ms"], _tick)
+
+
+def animate_restore_window(win, cfg: dict | None = None, on_done=None) -> None:
+    """Smooth ease-out restore transition from the Dock (instant under Reduce Motion / light)."""
+    from gi.repository import GLib
+
+    try:
+        win.deiconify()
+        win.present()
+    except Exception:
+        pass
+    prof = effective_profile(cfg)
+    if not prof["enabled"] or prof["mode"] == "light":
+        if on_done:
+            on_done()
+        return
+    steps = max(3, min(8, prof["duration_ms"] // prof["frame_ms"]))
+    try:
+        win.set_opacity(0.15)
+    except Exception:
+        if on_done:
+            on_done()
+        return
+    state = {"n": 0}
+
+    def _tick():
+        state["n"] += 1
+        t = ease_out_cubic(state["n"] / steps)
+        try:
+            win.set_opacity(min(1.0, 0.15 + 0.85 * t))
+        except Exception:
+            return False
+        if state["n"] >= steps:
+            if on_done:
+                on_done()
+            return False
+        return True
+
+    GLib.timeout_add(prof["frame_ms"], _tick)
+

@@ -235,16 +235,64 @@ def find_proton_builds() -> list[dict]:
     return found
 
 
+def find_wine_binary() -> str:
+    """Locate a real executable Wine binary across PATH and standard Debian/WineHQ paths."""
+    for name in ("wine", "wine64", "wine-stable", "wine-development"):
+        found = shutil.which(name)
+        if found and os.access(found, os.X_OK):
+            return found
+    for candidate in (
+        "/usr/bin/wine",
+        "/usr/bin/wine64",
+        "/usr/bin/wine-stable",
+        "/usr/bin/wine-development",
+        "/usr/lib/wine/wine64",
+        "/usr/lib/wine/wine",
+        "/opt/wine-stable/bin/wine",
+        "/opt/wine-staging/bin/wine",
+        "/opt/wine-devel/bin/wine",
+    ):
+        p = Path(candidate)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return ""
+
+
+def _dpkg_installed(pkg: str) -> bool:
+    if not shutil.which("dpkg-query"):
+        return False
+    try:
+        r = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Status}", pkg],
+            capture_output=True, text=True, timeout=3,
+        )
+        return r.returncode == 0 and "install ok installed" in r.stdout
+    except Exception:
+        return False
+
+
 def detect_win_runtime() -> dict:
     """Inspect real host Wine, Proton, DXVK, VKD3D, Vulkan, Steam, Audio & Controller stack."""
-    wine_bin = shutil.which("wine") or shutil.which("wine64")
+    wine_bin = find_wine_binary()
     wine_ver = ""
+    wine_32 = bool(shutil.which("wine32") or Path("/usr/lib/wine/wine").is_file() or _dpkg_installed("wine32:i386") or _dpkg_installed("wine32"))
+    wine_64 = bool(shutil.which("wine64") or Path("/usr/lib/wine/wine64").is_file() or _dpkg_installed("wine64"))
+    wine_pkgs = [p for p in ("wine", "wine64", "wine32:i386", "wine-stable", "wine-development", "winetricks") if _dpkg_installed(p)]
     if wine_bin:
         try:
             r = subprocess.run([wine_bin, "--version"], capture_output=True, text=True, timeout=5)
             wine_ver = (r.stdout or r.stderr).strip()
+            if not wine_64 and "64" in wine_bin:
+                wine_64 = True
         except Exception:
             pass
+    wine_note = ""
+    if not wine_bin and wine_pkgs:
+        wine_note = f"Packages present ({', '.join(wine_pkgs)}) but executable missing from PATH."
+    elif not wine_bin:
+        wine_note = "Install 'wine' (and optionally 'wine32:i386' / 'winetricks') via SanOS App Store."
+    elif not wine_32:
+        wine_note = "64-bit Wine ready; install 'wine32:i386' if running older 32-bit setup.exe installers."
 
     dri_nodes = sorted(str(p) for p in Path("/dev/dri").glob("renderD*")) if Path("/dev/dri").exists() else []
     gamepads = sorted(str(p.name) for p in Path("/dev/input").glob("js*")) if Path("/dev/input").exists() else []
@@ -275,12 +323,16 @@ def detect_win_runtime() -> dict:
     audio = "PipeWire / PulseAudio" if (shutil.which("pw-play") or shutil.which("pactl")) else ("ALSA" if shutil.which("aplay") else "Not detected")
 
     return {
-        "wine_installed": wine_bin is not None,
-        "wine_bin": wine_bin or "",
+        "wine_installed": bool(wine_bin),
+        "wine_bin": wine_bin,
         "wine_version": wine_ver or "Not installed",
-        "wineboot": shutil.which("wineboot") is not None,
+        "wine_32bit": wine_32,
+        "wine_64bit": wine_64,
+        "wine_packages": wine_pkgs,
+        "wine_note": wine_note,
+        "wineboot": bool(shutil.which("wineboot") or (wine_bin and (Path(wine_bin).parent / "wineboot").exists())),
         "winetricks": shutil.which("winetricks") is not None,
-        "msiexec": shutil.which("msiexec") is not None or wine_bin is not None,
+        "msiexec": bool(shutil.which("msiexec") or wine_bin),
         "cabextract": shutil.which("cabextract") is not None,
         "proton_builds": protons,
         "proton_available": len(protons) > 0,
@@ -685,18 +737,19 @@ def build_launch_cmd(
         env["WINEDLLOVERRIDES"] = overrides
         env.setdefault("DXVK_LOG_LEVEL", "warn")
 
+    wine_exec = find_wine_binary() or "wine"
     if runner == "proton" and proton_path:
         env["STEAM_COMPAT_DATA_PATH"] = prefix
         steam_root = Path.home() / ".local" / "share" / "Steam"
         env.setdefault("STEAM_COMPAT_CLIENT_INSTALL_PATH", str(steam_root))
         core = [proton_path, "run", exe]
     elif is_msi or exe.lower().endswith(".msi"):
-        core = ["wine", "msiexec", "/i", exe]
+        core = [wine_exec, "msiexec", "/i", exe]
     else:
         if resolution and resolution != "off" and not fullscreen:
-            core = ["wine", "explorer", f"/desktop=SanOSApp,{resolution}", exe]
+            core = [wine_exec, "explorer", f"/desktop=SanOSApp,{resolution}", exe]
         else:
-            core = ["wine", exe]
+            core = [wine_exec, exe]
 
     # Optional open-source performance/overlay wrappers
     wrapped = list(core)

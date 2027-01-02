@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Calendar
+Comment=Offline-first monthly, weekly, and daily calendar with events and reminders
+Exec=sanos-calendar
+Icon=x-office-calendar
+Terminal=false
+Type=Application
+Categories=Office;Calendar;
+StartupWMClass=sanos-calendar

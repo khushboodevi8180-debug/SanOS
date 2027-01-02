@@ -924,7 +924,7 @@ class SanOSShell:
             self.topbar_net_btn.get_style_context().add_class("flat")
             self.topbar_net_icon = Gtk.Image.new_from_icon_name("network-wireless-symbolic", Gtk.IconSize.MENU)
             self.topbar_net_btn.add(self.topbar_net_icon)
-            self.topbar_net_btn.connect("clicked", lambda *_: launch_app("sanos-settings network"))
+            self.topbar_net_btn.connect("clicked", lambda *_: launch_app("sanos-wifi-panel"))
             bar.pack_end(self.topbar_net_btn, False, False, 0)
         else:
             for lbl, cmd in (("Files", "sanos-files"), ("Store", "sanos-store"), ("Settings", "sanos-settings"), ("Workspaces", "sanos-mission-control")):
