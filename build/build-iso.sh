@@ -143,7 +143,7 @@ sudo cp -r "$ROOT/packages/sanos-branding/usr/share/grub/themes/sanos/"* "$ISO_R
 
 cat <<'EOF' | sudo tee "$ISO_ROOT/boot/grub/grub.cfg" >/dev/null
 set default=0
-set timeout=8
+set timeout=5
 set gfxmode=1280x720,1024x768,auto
 insmod all_video
 insmod gfxterm
@@ -155,18 +155,18 @@ terminal_output gfxterm
 search --no-floppy --set=root --file /live/filesystem.squashfs
 set theme=/boot/grub/themes/sanos/theme.txt
 
-menuentry "Try SanOS (Preview) / Install SanOS 1.8 (Wayland)" {
-    linux /live/vmlinuz boot=live components quiet splash noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
+menuentry "Try SanOS (Preview) / Install SanOS 1.9 (Wayland)" {
+    linux /live/vmlinuz boot=live components quiet splash loglevel=0 rd.systemd.show_status=false systemd.show_status=false rd.udev.log_level=0 udev.log_level=0 vt.global_cursor_default=0 plymouth.ignore-serial-consoles noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
     initrd /live/initrd
 }
 
-menuentry "Try SanOS (Preview) / Install SanOS 1.8 (X11 Safe Graphics)" {
-    linux /live/vmlinuz boot=live components nomodeset xforcevesa noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=x11
+menuentry "Try SanOS (Preview) / Install SanOS 1.9 (X11 Safe Graphics)" {
+    linux /live/vmlinuz boot=live components nomodeset xforcevesa quiet splash loglevel=0 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0 noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=x11
     initrd /live/initrd
 }
 
-menuentry "SanOS 1.8 (Verbose Diagnostic Boot / Serial)" {
-    linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
+menuentry "SanOS 1.9 (Troubleshooting / Verbose Diagnostics)" {
+    linux /live/vmlinuz boot=live components console=tty0 console=ttyS0,115200n8 loglevel=7 systemd.show_status=true noroot live-config.noautologin username=sanos-live user-fullname="SanOS Live Preview" sanos-session=wayland
     initrd /live/initrd
 }
 

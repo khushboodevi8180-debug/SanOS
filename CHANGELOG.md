@@ -4,6 +4,37 @@ All notable changes to **SanOS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags correspond to automated GitHub Actions builds publishing `SanOS-1.0-amd64.iso`, `SanOS-Setup.exe`, and `SHA256SUMS`.
 
+## [1.9.0] - 2027-01-02
+
+### Added
+- **Silent Graphical Boot & Troubleshooting Entry (`build/build-iso.sh`, `build/config/99-sanos.conf`, `sanos-installer 2.0.2`)**:
+  - Normal Wayland and X11 GRUB entries (and installed-system `GRUB_CMDLINE_LINUX_DEFAULT`) suppress kernel/systemd terminal output via `quiet splash loglevel=0 rd.systemd.show_status=false systemd.show_status=false rd.udev.log_level=0 udev.log_level=0 vt.global_cursor_default=0 plymouth.ignore-serial-consoles` plus `kernel.printk = 3 3 3 3`.
+  - Full `dmesg` / `journalctl` logging remains preserved, alongside a dedicated **`SanOS 1.9 (Troubleshooting / Verbose Diagnostics)`** GRUB entry (`loglevel=7 systemd.show_status=true`).
+- **Cinematic Plymouth Splash & Login Welcome Overlay (`sanos-branding 1.4.0`, `sanos-desktop 1.5.0`)**:
+  - Upgraded `sanos.script` with ambient radial glow (`glow.png`), 6 drifting particles (`particle.png`), softened diagonal liquid-glass sheen sweep (`sheen.png`), `"Welcome to SanOS"` typography, animated loading dots, and zero-delay `"Restarting SanOS..."` / `"Shutting down SanOS..."` closing screens.
+  - Added non-blocking GTK3/Cairo `sanos-welcome-anim` overlay (~1.65–2.05s, click/key skip, once-per-session lock, automatically skipped under Reduce Motion / Power Saver / `animation_level == "off"`).
+- **Startup Sound System (`sanos-config`, `sanos-settings 1.5.0`, `sanos-branding 1.4.0`)**:
+  - Added 3 original synthesized chimes (`startup-aurora.wav`, `startup-minimal.wav`, `startup-warm.wav`) alongside `startup.wav`.
+  - Added **Startup Sound** card inside `SanOS Settings → Sound` (enable/disable, 0–100% volume slider, built-in theme selector, Preview, custom `.wav`/`.ogg` import with magic-header validation, Remove Custom, Restore Default, mute-aware, once-per-session lock, Cinematic Welcome toggle).
+- **Windows 7-Inspired Native Desktop Widget System (`sanos-desktop 1.5.0`)**:
+  - Pure GTK3/Cairo native platform (`sanos_widgets_core.py` + `sanos-widgets`, zero browser engine, offline-first local storage under `~/.config/sanos/widgets.json` and `notes/`).
+  - 15 built-in widgets: Digital Clock, Analog Clock, Calendar, Weather (optional free Open-Meteo with offline last-known cache), System Monitor, CPU & RAM Gadget, Battery (auto-hides if absent), Notes, Photo Slideshow, Music Control (MPRIS/`playerctl`), Disk Monitor, World Clock, Network, Sticky Notes, and App Launcher.
+  - Frosted-glass Cairo rounded cards with hairline border, `Layer.BOTTOM` placement behind normal windows, drag-to-move persistence, monitor bounds clamping, per-widget Appearance/Settings dialog, searchable **Widget Gallery**, and desktop context-menu entries (`Add Widgets`, `Hide Widgets`, `Show Widgets`, `Widget Settings`).
+  - `WidgetHost` exits cleanly when widgets are hidden to free RAM on 2 GB target systems.
+
+### Fixed
+- **QEMU/VM `labwc` SIGSEGV (Exit `139`) Under `quiet splash` (Root Cause Fix)**: Diagnosed via `lightdm.log` & `dmesg` that `sanos-live` autologin succeeded, but Mesa `25.0.7` `llvmpipe-0` segfaulted inside `labwc`'s `kms_swrast` path on `virtio-vga` (`-virgl`), causing LightDM to fall back to the X11 greeter. Fixed `sanos-session-wayland` to quote `QT_QPA_PLATFORM="wayland;xcb"` and automatically select `WLR_RENDERER=pixman` + `WLR_NO_HARDWARE_CURSORS=1` on virtual software GPUs while retaining hardware GLES2 on bare-metal GPUs.
+
+### Verified
+- `python3 scripts/test-apps.py` (including Section 13 checks for silent boot, Plymouth script, 4 startup WAVs, audio validation, Startup Sound UI, and 15-widget platform) and `bash scripts/test-security.sh` (`6/6`): **ALL PASSED**.
+- Live QEMU (`q35`, TCG, `virtio-vga`, `2048 MB` RAM, `4` vCPU, `1280×800`, full silent `quiet splash` cmdline):
+  - Booted straight through the cinematic Plymouth splash (`v19f-plymouth.png`, zero black terminal output) directly into `sanos-live` Wayland desktop with zero password prompt (`0` failed systemd units, `graphical.target` in `1m 6.3s` userspace under TCG).
+  - Verified frosted-glass Cairo desktop widgets (`v19g-desktop.png`), searchable Widget Gallery (`v19g-gallery.png`, widgets staying behind normal windows), and clean `sanos-widgets --hide` host exit (`v19g-hidden.png`).
+  - Measured idle RAM: **`418 MB` used** (`1552 MB` available) with widgets hidden vs **`437–440 MB` used** (`1531–1533 MB` available) with 3 live widgets running (~19–22 MB net overhead), **`985 MB` ZRAM swap** active.
+- Rebuilt hybrid BIOS + UEFI ISO: `output/SanOS-1.0-amd64.iso` (`986 MB`, SHA-256 `587633824113e69d9cd8f596ebb07448a4d8b64ad4251f8dc651d28dbac5c79b`).
+
+---
+
 ## [1.8.0] - 2026-12-31
 
 ### Added

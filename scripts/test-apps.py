@@ -24,6 +24,8 @@ py_files = [
     ROOT / "packages/sanos-desktop/usr/bin/sanos-shell",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-clipboard",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-widgets",
+    ROOT / "packages/sanos-desktop/usr/bin/sanos-welcome-anim",
+    ROOT / "packages/sanos-desktop/usr/lib/sanos/sanos_widgets_core.py",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-power",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-screenshot",
     ROOT / "packages/sanos-desktop/usr/bin/sanos-welcome",
@@ -752,6 +754,62 @@ assert "build_macos_dock" in shell_src and "_build_classic_taskbar" in shell_src
 assert "def _page_dock" in settings_src and "desktop_layout" in settings_src
 assert 'getattr(self, "special_mode", None) == "recent"' in files_src2 and "Favorites" in files_src2
 print(f"[PASS] SanOS 1.8 macOS desktop checks (800x600={m_800['icon_size']}px, 1280x800={m_1280['icon_size']}px, 1920x1080={m_1920['icon_size']}px, 4 animation levels, XML, CSS, Classic recovery)")
+
+# 13. SanOS 1.9 Silent Boot, Cinematic Welcome, Startup Sound & 15-Widget Platform
+import sanos_widgets_core as wc
+ply_dir = ROOT / "packages/sanos-branding/usr/share/plymouth/themes/sanos"
+ply_scr = (ply_dir / "sanos.script").read_text(encoding="utf-8")
+for asset_name in ("logo.png", "glow.png", "sheen.png", "particle.png"):
+    assert (ply_dir / asset_name).exists() and (ply_dir / asset_name).stat().st_size > 100, f"Missing Plymouth {asset_name}"
+assert "Welcome to SanOS" in ply_scr and "Restarting SanOS" in ply_scr and "Shutting down SanOS" in ply_scr
+
+iso_sh = (ROOT / "build/build-iso.sh").read_text(encoding="utf-8")
+assert "loglevel=0" in iso_sh and "systemd.show_status=false" in iso_sh and "Troubleshooting / Verbose Diagnostics" in iso_sh
+assert "kernel.printk = 3 3 3 3" in (ROOT / "build/config/99-sanos.conf").read_text(encoding="utf-8")
+
+# 4 original built-in startup WAV files + audio validation
+snd_dir = ROOT / "packages/sanos-branding/usr/share/sounds/sanos"
+for sid, _ in sc.STARTUP_SOUNDS:
+    wf = snd_dir / f"{sid}.wav"
+    assert wf.exists() and sc.validate_audio_file(wf)[0], f"Invalid startup sound {wf}"
+with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf_bad:
+    tf_bad.write(b"CORRUPT_NOT_AUDIO_DATA_AT_ALL")
+    bad_p = Path(tf_bad.name)
+assert not sc.validate_audio_file(bad_p)[0], "Corrupt audio accepted!"
+bad_p.unlink(missing_ok=True)
+assert "Startup Sound" in (ROOT / "packages/sanos-settings/usr/bin/sanos-settings").read_text(encoding="utf-8")
+assert "Add Widgets" in (ROOT / "packages/sanos-desktop/usr/bin/sanos-shell").read_text(encoding="utf-8")
+
+# 15 built-in widgets, persistence, notes CRUD, world clock, offline telemetry
+assert len(wc.WIDGET_CATALOG) == 15, f"Expected 15 widgets, got {len(wc.WIDGET_CATALOG)}"
+expected_types = {
+    "digital-clock", "analog-clock", "calendar", "weather", "system-monitor",
+    "cpu-ram-gauge", "battery", "notes", "photo-slideshow", "music",
+    "disk-monitor", "world-clock", "network", "sticky-note", "launcher",
+}
+assert {w["type"] for w in wc.WIDGET_CATALOG} == expected_types
+inst = wc.make_widget_instance("digital-clock", x=100, y=200)
+assert inst["x"] == 100 and inst["y"] == 200 and inst["width"] > 0
+wc_zones = wc.read_world_clock(["UTC", "Asia/Kolkata"])
+assert len(wc_zones) == 2 and ":" in wc_zones[0][1]
+assert wc.read_disk_info("/")[3] > 0
+assert wc.read_mem_info()[2] > 0
+with tempfile.TemporaryDirectory(prefix="sanos-notes-test-") as td:
+    old_nd, old_wf = wc.NOTES_DIR, wc.WIDGETS_FILE
+    wc.NOTES_DIR = Path(td) / "notes"
+    wc.WIDGETS_FILE = Path(td) / "widgets.json"
+    try:
+        wc.write_note("Test Note", "hello offline")
+        assert wc.read_note("Test Note") == "hello offline"
+        assert "Test Note" in wc.list_notes()
+        st0 = wc.default_widgets_state()
+        assert len(st0["widgets"]) >= 3
+        st0["visible"] = False
+        wc.save_widgets_state(st0)
+        assert wc.load_widgets_state()["visible"] is False
+    finally:
+        wc.NOTES_DIR, wc.WIDGETS_FILE = old_nd, old_wf
+print("[PASS] SanOS 1.9 silent boot, Plymouth cinematic splash, 4 startup WAVs/validation, Startup Sound UI & 15-widget platform verified")
 
 if ERRORS:
     print("\nFAILURES:", *ERRORS, sep="\n - ")

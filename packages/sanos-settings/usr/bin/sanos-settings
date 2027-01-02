@@ -467,8 +467,134 @@ class SanOSSettingsWindow(Gtk.Window):
         b.pack_start(h, False, False, 0)
 
         _, status_out = run_cmd(["wpctl", "status"])
-        b.pack_start(output_box(status_out or "PipeWire not running in this environment.", 180), False, False, 0)
+        b.pack_start(output_box(status_out or "PipeWire not running in this environment.", 160), False, False, 0)
         box.pack_start(f, False, False, 0)
+
+        # Startup Sound System (Windows 10/11-style controls)
+        from sanos_config import (
+            CONFIG_DIR,
+            STARTUP_SOUNDS,
+            play_startup_sound,
+            resolve_startup_sound_path,
+            validate_audio_file,
+        )
+        sf, sb = card(
+            "Startup Sound",
+            "Play an original chime once after the graphical desktop initializes. Respects mute and accessibility settings.",
+        )
+        en_row = Gtk.Box(spacing=10)
+        en_row.pack_start(Gtk.Label(label="Play SanOS Startup Sound:", xalign=0), True, True, 0)
+        en_sw = Gtk.Switch()
+        en_sw.set_active(bool(self.cfg.get("startup_sound_enabled", True)))
+        en_sw.connect("notify::active", lambda w, _: (self.cfg.__setitem__("startup_sound_enabled", w.get_active()), self._apply_cfg()))
+        en_row.pack_end(en_sw, False, False, 0)
+        sb.pack_start(en_row, False, False, 0)
+
+        vol_row = Gtk.Box(spacing=10)
+        vol_row.pack_start(Gtk.Label(label="Startup sound volume:", xalign=0), False, False, 0)
+        vol_sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 2)
+        vol_sc.set_value(float(self.cfg.get("startup_sound_volume", 70)))
+        vol_sc.connect("value-changed", lambda w: (self.cfg.__setitem__("startup_sound_volume", int(w.get_value())), self._apply_cfg()))
+        vol_row.pack_start(vol_sc, True, True, 0)
+        sb.pack_start(vol_row, False, False, 0)
+
+        sel_row = Gtk.Box(spacing=10)
+        sel_row.pack_start(Gtk.Label(label="Startup sound theme:", xalign=0), True, True, 0)
+        sel_cb = Gtk.ComboBoxText()
+        for sid, slabel in STARTUP_SOUNDS:
+            sel_cb.append(sid, slabel)
+        custom_p = str(self.cfg.get("startup_sound_custom_path", "") or "")
+        if custom_p:
+            sel_cb.append("custom", f"Custom ({Path(custom_p).name})")
+        sel_cb.set_active_id(str(self.cfg.get("startup_sound_choice", "startup")))
+        sel_cb.connect("changed", lambda c: (self.cfg.__setitem__("startup_sound_choice", c.get_active_id() or "startup"), self._apply_cfg()) if c.get_active_id() else None)
+        sel_row.pack_end(sel_cb, False, False, 0)
+        sb.pack_start(sel_row, False, False, 0)
+
+        status_lbl = Gtk.Label(xalign=0)
+        cur_p = resolve_startup_sound_path(self.cfg)
+        status_lbl.set_text(f"Active file: {cur_p.name if cur_p else 'Missing / unavailable'}")
+        status_lbl.set_opacity(0.72)
+        sb.pack_start(status_lbl, False, False, 0)
+
+        btn_row = Gtk.Box(spacing=8)
+        prev_b = Gtk.Button(label="Preview Sound")
+        prev_b.get_style_context().add_class("suggested-action")
+        prev_b.connect("clicked", lambda *_: play_startup_sound(force_preview=True, volume_override=int(vol_sc.get_value())))
+        btn_row.pack_start(prev_b, False, False, 0)
+
+        def _import_custom(_b):
+            dlg = Gtk.FileChooserDialog(
+                title="Import Custom Startup Sound (.wav / .ogg)",
+                parent=self,
+                action=Gtk.FileChooserAction.OPEN,
+            )
+            dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+            flt = Gtk.FileFilter()
+            flt.set_name("Audio files (WAV, OGG)")
+            flt.add_pattern("*.wav")
+            flt.add_pattern("*.ogg")
+            flt.add_pattern("*.oga")
+            dlg.add_filter(flt)
+            resp = dlg.run()
+            chosen = dlg.get_filename()
+            dlg.destroy()
+            if resp != Gtk.ResponseType.OK or not chosen:
+                return
+            ok, reason = validate_audio_file(chosen)
+            if not ok:
+                self._msg(f"Cannot import startup sound:\n{reason}", Gtk.MessageType.ERROR)
+                return
+            ext = Path(chosen).suffix.lower() or ".wav"
+            dst = CONFIG_DIR / f"startup-custom{ext}"
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(chosen, dst)
+            self.cfg["startup_sound_custom_path"] = str(dst)
+            self.cfg["startup_sound_choice"] = "custom"
+            self._apply_cfg()
+            self.show_section("sound")
+
+        imp_b = Gtk.Button(label="Import Custom (.wav/.ogg)")
+        imp_b.connect("clicked", _import_custom)
+        btn_row.pack_start(imp_b, False, False, 0)
+
+        rm_b = Gtk.Button(label="Remove Custom")
+        rm_b.set_sensitive(bool(custom_p))
+        def _rm_custom(_b):
+            cp = self.cfg.get("startup_sound_custom_path", "")
+            if cp and Path(cp).exists():
+                try:
+                    Path(cp).unlink()
+                except Exception:
+                    pass
+            self.cfg["startup_sound_custom_path"] = ""
+            if self.cfg.get("startup_sound_choice") == "custom":
+                self.cfg["startup_sound_choice"] = "startup"
+            self._apply_cfg()
+            self.show_section("sound")
+        rm_b.connect("clicked", _rm_custom)
+        btn_row.pack_start(rm_b, False, False, 0)
+
+        rst_b = Gtk.Button(label="Restore Default")
+        def _rst(_b):
+            self.cfg["startup_sound_enabled"] = True
+            self.cfg["startup_sound_volume"] = 70
+            self.cfg["startup_sound_choice"] = "startup"
+            self._apply_cfg()
+            self.show_section("sound")
+        rst_b.connect("clicked", _rst)
+        btn_row.pack_start(rst_b, False, False, 0)
+        sb.pack_start(btn_row, False, False, 0)
+
+        cin_row = Gtk.Box(spacing=10)
+        cin_row.pack_start(Gtk.Label(label="Show cinematic Welcome animation on login:", xalign=0), True, True, 0)
+        cin_sw = Gtk.Switch()
+        cin_sw.set_active(bool(self.cfg.get("cinematic_welcome", True)))
+        cin_sw.connect("notify::active", lambda w, _: (self.cfg.__setitem__("cinematic_welcome", w.get_active()), self._apply_cfg()))
+        cin_row.pack_end(cin_sw, False, False, 0)
+        sb.pack_start(cin_row, False, False, 0)
+
+        box.pack_start(sf, False, False, 0)
 
     # 4. Network & Internet (Stage 6 Network & Device Center)
     def _page_network(self, box):

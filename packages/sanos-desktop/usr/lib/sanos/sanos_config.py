@@ -42,7 +42,13 @@ DEFAULTS = {
     "taskbar_align": "center",  # "center" | "left"
     "clock_24h": False,
     "show_desktop_icons": True,
+    "widgets_visible": True,
+    "cinematic_welcome": True,
     "sounds_enabled": True,
+    "startup_sound_enabled": True,
+    "startup_sound_volume": 70,  # 0..100
+    "startup_sound_choice": "startup",  # "startup" | "startup-aurora" | "startup-minimal" | "startup-warm" | "custom"
+    "startup_sound_custom_path": "",
     "font_scale": 1.0,
     "display_scale": 1.0,
     "high_contrast": False,
@@ -62,6 +68,13 @@ DEFAULTS = {
     ],
     "lock_timeout_min": 10,
 }
+
+STARTUP_SOUNDS = [
+    ("startup", "SanOS Horizon (Default)"),
+    ("startup-aurora", "Aurora Glass"),
+    ("startup-minimal", "Minimal Chime"),
+    ("startup-warm", "Warm Ambient"),
+]
 
 
 def compute_dock_metrics(screen_w: int, screen_h: int, cfg: dict | None = None) -> dict:
@@ -251,9 +264,122 @@ def is_live_session() -> bool:
         return False
 
 
-def play_sound(name: str) -> None:
+def validate_audio_file(path: str | Path) -> tuple[bool, str]:
+    """Validate WAV (RIFF/WAVE) or OGG (OggS) header to reject corrupt or unsupported files."""
+    p = Path(path)
+    if not p.exists() or not p.is_file():
+        return False, "File does not exist."
+    try:
+        size = p.stat().st_size
+        if size < 16:
+            return False, "File is too small to be a valid audio file."
+        if size > 25 * 1024 * 1024:
+            return False, "Custom startup audio must be under 25 MB."
+        hdr = p.read_bytes()[:12]
+    except Exception as exc:
+        return False, f"Cannot read file: {exc}"
+    if hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE":
+        return True, "Valid WAV audio"
+    if hdr[:4] == b"OggS":
+        return True, "Valid OGG audio"
+    return False, "Unsupported or corrupted format. Choose a valid .wav or .ogg file."
+
+
+def is_system_muted() -> bool:
+    """Best-effort real audio mute check via PipeWire (wpctl) or PulseAudio (pactl)."""
+    if shutil.which("wpctl"):
+        try:
+            r = subprocess.run(
+                ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                capture_output=True, text=True, timeout=2,
+            )
+            if r.returncode == 0 and "[MUTED]" in r.stdout:
+                return True
+        except Exception:
+            pass
+    if shutil.which("pactl"):
+        try:
+            r = subprocess.run(
+                ["pactl", "get-sink-mute", "@DEFAULT_SINK@"],
+                capture_output=True, text=True, timeout=2,
+            )
+            if r.returncode == 0 and "yes" in r.stdout.lower():
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def resolve_startup_sound_path(cfg: dict | None = None) -> Path | None:
+    """Return active startup audio file path, falling back cleanly if custom file is missing."""
+    if cfg is None:
+        cfg = load_config()
+    choice = str(cfg.get("startup_sound_choice", "startup") or "startup")
+    if choice == "custom":
+        cp = str(cfg.get("startup_sound_custom_path", "") or "")
+        if cp and validate_audio_file(cp)[0]:
+            return Path(cp)
+    valid_ids = {k for k, _ in STARTUP_SOUNDS}
+    base = choice if choice in valid_ids else "startup"
+    wav = Path(f"/usr/share/sounds/sanos/{base}.wav")
+    if wav.exists():
+        return wav
+    default_wav = Path("/usr/share/sounds/sanos/startup.wav")
+    return default_wav if default_wav.exists() else None
+
+
+def play_startup_sound(force_preview: bool = False, volume_override: int | None = None) -> bool:
+    """Play the configured SanOS startup chime honoring enabled, volume, mute & once-per-session guard."""
     cfg = load_config()
-    if not cfg.get("sounds_enabled", True):
+    if not force_preview:
+        if not cfg.get("sounds_enabled", True) or not cfg.get("startup_sound_enabled", True):
+            return False
+        if is_system_muted():
+            return False
+        rt_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/sanos-{os.getuid()}"))
+        try:
+            rt_dir.mkdir(parents=True, exist_ok=True)
+            marker = rt_dir / "sanos-startup-sound.played"
+            if marker.exists():
+                return False
+            marker.write_text("played\n", encoding="utf-8")
+        except Exception:
+            pass
+    path = resolve_startup_sound_path(cfg)
+    if path is None or not validate_audio_file(path)[0]:
+        return False
+    vol = int(cfg.get("startup_sound_volume", 70) if volume_override is None else volume_override)
+    vol = max(0, min(100, vol))
+    if vol == 0:
+        return False
+    try:
+        if shutil.which("pw-play"):
+            subprocess.Popen(
+                ["pw-play", f"--volume={vol / 100.0:.2f}", str(path)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return True
+        if shutil.which("paplay"):
+            pa_vol = int(round((vol / 100.0) * 65536))
+            subprocess.Popen(
+                ["paplay", f"--volume={pa_vol}", str(path)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return True
+        if shutil.which("aplay") and path.suffix.lower() == ".wav":
+            subprocess.Popen(["aplay", "-q", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def play_sound(name: str) -> None:
+    if name == "startup":
+        play_startup_sound()
+        return
+    cfg = load_config()
+    if not cfg.get("sounds_enabled", True) or is_system_muted():
         return
     wav = Path(f"/usr/share/sounds/sanos/{name}.wav")
     if not wav.exists():

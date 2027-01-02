@@ -334,7 +334,7 @@ def install_system(cfg: dict, dry_run: bool = False) -> int:
                 f'GRUB_DEFAULT="{grub_default}"\n'
                 f'GRUB_TIMEOUT={grub_timeout}\n'
                 'GRUB_DISTRIBUTOR="SanOS"\n'
-                'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n'
+                'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=0 rd.systemd.show_status=false systemd.show_status=false rd.udev.log_level=0 udev.log_level=0 vt.global_cursor_default=0"\n'
                 f'GRUB_DISABLE_OS_PROBER={"false" if install_type == "dual-boot" else "true"}\n'
                 'GRUB_THEME="/usr/share/grub/themes/sanos/theme.txt"\n'
             )

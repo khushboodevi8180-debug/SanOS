@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""SanOS Cinematic Welcome Animation — non-blocking, hardware-aware native GTK3/Cairo overlay.
+
+Sequence (~1.9s total, never blocks desktop initialization):
+  1. Smooth fade in from dark midnight backdrop
+  2. Ambient radial liquid-glass glow appears
+  3. Original SanOS emblem fades & glides upward with diagonal light reflection
+  4. "Welcome to SanOS" typography fades in + subtle animated progress indicator
+  5. Triggers configured startup sound once (honoring mute/volume/disabled)
+  6. Smooth fade out revealing the live SanOS desktop
+
+Automatically skipped when Reduce Motion, Power Saver, or animation_level == "off" is active.
+"""
+
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+
+HAS_LAYER_SHELL = False
+try:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell
+    HAS_LAYER_SHELL = True
+except Exception:
+    GtkLayerShell = None
+
+sys.path.insert(0, "/usr/lib/sanos")
+from sanos_config import is_wayland, load_config, play_startup_sound
+from sanos_anim import detect_hardware_tier, effective_profile
+
+
+def ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+class CinematicWelcome(Gtk.Window):
+    def __init__(self, preview: bool = False):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.cfg = load_config()
+        self.prof = effective_profile(self.cfg)
+        self.hw = detect_hardware_tier()
+        self.preview = preview
+        self.light_fx = (self.hw["tier"] == "light")
+        self.start_ts = time.monotonic()
+        self.total_s = 1.65 if self.light_fx else 2.05
+        self.sound_played = False
+
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_app_paintable(True)
+        visual = self.get_screen().get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
+
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        self.w = geo.width
+        self.h = geo.height
+        self.set_default_size(self.w, self.h)
+
+        if is_wayland() and HAS_LAYER_SHELL and GtkLayerShell.is_supported():
+            GtkLayerShell.init_for_window(self)
+            GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+            GtkLayerShell.set_exclusive_zone(self, -1)
+            for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+                GtkLayerShell.set_anchor(self, edge, True)
+        else:
+            self.fullscreen()
+            self.move(geo.x, geo.y)
+
+        self.logo_pb = None
+        for lp in (
+            Path("/usr/share/sanos/branding/sanos-logo-symbol-256.png"),
+            Path("/usr/share/icons/hicolor/256x256/apps/sanos-logo.png"),
+        ):
+            if lp.exists():
+                try:
+                    self.logo_pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(lp), 116, 116, True)
+                    break
+                except Exception:
+                    pass
+
+        self.area = Gtk.DrawingArea()
+        self.area.connect("draw", self._on_draw)
+        self.add(self.area)
+
+        # Allow instant skip on click or keypress
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        self.connect("button-press-event", lambda *_: Gtk.main_quit())
+        self.connect("key-press-event", lambda *_: Gtk.main_quit())
+
+        self.show_all()
+        GLib.timeout_add(33 if self.light_fx else 22, self._tick)
+
+    def _tick(self) -> bool:
+        elapsed = time.monotonic() - self.start_ts
+        if not self.sound_played and elapsed >= 0.25:
+            self.sound_played = True
+            play_startup_sound(force_preview=self.preview)
+        if elapsed >= self.total_s:
+            Gtk.main_quit()
+            return False
+        self.area.queue_draw()
+        return True
+
+    def _on_draw(self, widget, cr):
+        import cairo
+        elapsed = time.monotonic() - self.start_ts
+        p = min(1.0, elapsed / self.total_s)
+
+        # Master fade-in (0..0.14) and fade-out (0.78..1.0)
+        if p < 0.14:
+            master = ease_out_cubic(p / 0.14)
+        elif p > 0.78:
+            master = 1.0 - ease_out_cubic((p - 0.78) / 0.22)
+        else:
+            master = 1.0
+
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        cx, cy = w / 2.0, h / 2.0
+
+        # Deep translucent glass backdrop
+        bg_grad = cairo.LinearGradient(0, 0, 0, h)
+        bg_grad.add_color_stop_rgba(0, 0.020, 0.032, 0.070, 0.94 * master)
+        bg_grad.add_color_stop_rgba(1, 0.008, 0.014, 0.035, 0.96 * master)
+        cr.set_source(bg_grad)
+        cr.rectangle(0, 0, w, h)
+        cr.fill()
+
+        # Ambient radial glow
+        glow_a = ease_out_cubic(min(1.0, p / 0.35)) * 0.42 * master
+        rg = cairo.RadialGradient(cx, cy - 30, 12, cx, cy - 30, min(w, h) * 0.40)
+        rg.add_color_stop_rgba(0, 0.22, 0.56, 0.98, glow_a)
+        rg.add_color_stop_rgba(0.55, 0.14, 0.34, 0.80, glow_a * 0.35)
+        rg.add_color_stop_rgba(1, 0.02, 0.04, 0.10, 0.0)
+        cr.set_source(rg)
+        cr.rectangle(0, 0, w, h)
+        cr.fill()
+
+        # Subtle drifting particles (skipped in light low-end mode)
+        if not self.light_fx:
+            for i in range(10):
+                ang = i * 0.628 + elapsed * 0.35
+                rad = 140 + (i % 3) * 58
+                px = cx + math.cos(ang) * rad
+                py = cy - 28 + math.sin(ang * 0.9) * (rad * 0.55)
+                pa = (0.18 + 0.18 * math.sin(elapsed * 2.5 + i)) * master
+                cr.set_source_rgba(0.62, 0.84, 1.0, pa)
+                cr.arc(px, py, 2.0 + (i % 2), 0, 2 * math.pi)
+                cr.fill()
+
+        # Logo glide & fade
+        lt = ease_out_cubic(max(0.0, min(1.0, (p - 0.08) / 0.30)))
+        logo_y = cy - 102 + (1.0 - lt) * 14
+        if self.logo_pb is not None:
+            lw, lh = self.logo_pb.get_width(), self.logo_pb.get_height()
+            lx = cx - lw / 2.0
+            Gdk.cairo_set_source_pixbuf(cr, self.logo_pb, lx, logo_y)
+            cr.paint_with_alpha(lt * master)
+
+            # Glass reflection sweep across emblem
+            if 0.24 <= p <= 0.66:
+                sp = (p - 0.24) / 0.42
+                sx = lx - 40 + sp * (lw + 80)
+                sg = cairo.LinearGradient(sx - 28, logo_y, sx + 28, logo_y + lh)
+                sg.add_color_stop_rgba(0, 1, 1, 1, 0)
+                sg.add_color_stop_rgba(0.5, 0.88, 0.96, 1, 0.24 * math.sin(sp * math.pi) * master)
+                sg.add_color_stop_rgba(1, 1, 1, 1, 0)
+                cr.set_source(sg)
+                cr.rectangle(lx, logo_y, lw, lh)
+                cr.fill()
+
+        # Headline: "Welcome to SanOS"
+        tt = ease_out_cubic(max(0.0, min(1.0, (p - 0.22) / 0.28)))
+        cr.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(28)
+        text = "Welcome to SanOS"
+        ext = cr.text_extents(text)
+        cr.move_to(cx - ext.width / 2.0, cy + 58 + (1.0 - tt) * 8)
+        cr.set_source_rgba(0.95, 0.97, 1.0, tt * master)
+        cr.show_text(text)
+
+        # Subtle loading pill indicator
+        bar_w = 136.0
+        bar_h = 3.0
+        bx = cx - bar_w / 2.0
+        by = cy + 84
+        cr.set_source_rgba(1, 1, 1, 0.16 * tt * master)
+        cr.rectangle(bx, by, bar_w, bar_h)
+        cr.fill()
+        fill_w = bar_w * min(1.0, max(0.0, (p - 0.15) / 0.65))
+        cr.set_source_rgba(0.30, 0.68, 1.0, 0.92 * tt * master)
+        cr.rectangle(bx, by, fill_w, bar_h)
+        cr.fill()
+        return False
+
+
+def main():
+    preview = "--preview" in sys.argv
+    cfg = load_config()
+    prof = effective_profile(cfg)
+
+    if not preview:
+        if not cfg.get("cinematic_welcome", True) or not prof["enabled"]:
+            play_startup_sound()
+            return
+        rt_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/sanos-{os.getuid()}"))
+        try:
+            rt_dir.mkdir(parents=True, exist_ok=True)
+            seen = rt_dir / "sanos-welcome-anim.shown"
+            if seen.exists():
+                return
+            seen.write_text("shown\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    CinematicWelcome(preview=preview)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

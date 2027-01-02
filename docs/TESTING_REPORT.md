@@ -89,3 +89,23 @@ Every claim below reflects actual commands executed in this environment.
 - **Verified in Final Screenshots**: Menu Bar symbolic icons (Wi-Fi, Bluetooth-disabled, Volume, Search, Control Center, Bell), all 18 `SanOS Settings` sidebar SVG icons, `SanOS Files` Favorites/Recent & toolbar SVG icons, floating glass Dock, wide rounded Launchpad, and circular red/yellow/green titlebar buttons.
 - **Not Yet Tested Live**: Physical touchscreen gestures, dynamic `wlr-randr` multi-resolution live switching across `800×600`–`1920×1080` (validated by `compute_dock_metrics` unit tests), real-hardware Bluetooth/Night Light/backlight controls, and `quiet splash` + Wayland DRM handoff timing across diverse bare-metal GPUs.
 
+## 7. SanOS 1.9 Silent Boot, Cinematic Splash & Desktop Widgets QEMU Verification (2027-01-02)
+
+- **Environment**: `qemu-system-x86_64 -machine q35 -accel tcg,thread=multi -cpu max -smp 4 -m 2048 -vga virtio` (`1280×800`, full production `quiet splash loglevel=0 ...` kernel parameters).
+- **ISO Tested**: `output/SanOS-1.0-amd64.iso` (`986 MB`, SHA-256 `587633824113e69d9cd8f596ebb07448a4d8b64ad4251f8dc651d28dbac5c79b`).
+- **Automated Checks**: `python3 scripts/test-apps.py` (including Section 13 silent boot, Plymouth, 4 startup WAVs, validation, Startup Sound UI, 15-widget platform) and `bash scripts/test-security.sh` (`6/6`) — **ALL PASSED**.
+- **Critical Defect Found & Fixed During Testing**:
+  1. `quiet splash` runs initially landed on the LightDM greeter (`v19-130s.png`, `v19d-185s.png`). Inspecting `/var/log/lightdm/lightdm.log` & `dmesg` on `tty9` proved `sanos-live` autologin succeeded, but `labwc` hit a Mesa `25.0.7` `llvmpipe-0` SIGSEGV (exit `139`) on software `virtio-vga` (`-virgl`), plus an unquoted semicolon in `QT_QPA_PLATFORM=wayland;xcb`. Fixed in `sanos-session-wayland` by quoting `QT_QPA_PLATFORM="wayland;xcb"` and auto-selecting `WLR_RENDERER=pixman` + `WLR_NO_HARDWARE_CURSORS=1` on virtual software GPUs.
+  2. Default GTK3 `Gtk.Box` widget windows showed invisible backgrounds on `v19f-desktop.png`. Added a crisp Cairo rounded frosted-glass surface renderer (`_draw_glass_surface`), clean right-column alignment (`x=1016`), and clean host exit on `--hide`.
+  3. Softened Plymouth diagonal sheen sweep opacity (`0.55` → `0.36`) and aligned vertically with logo.
+- **Live QEMU Results**:
+  - **Silent Boot & Plymouth (`v19f-plymouth.png`)**: Zero black terminal text; ambient glow, particles, SanOS prism logo, sheen sweep, `"Welcome to SanOS"`, and animated dots rendered cleanly at `1280×800`.
+  - **Direct Live Preview Autologin (`v19g-desktop.png`)**: Landed straight on `sanos-live` Wayland desktop with zero password prompt (`0` failed systemd units).
+  - **Boot Time (QEMU TCG)**: `33.099s (kernel) + 1min 11.693s (userspace) = 1min 44.792s` (`graphical.target reached after 1min 6.331s`).
+  - **RAM & Process Footprint (`1971 MB` total, `985 MB` ZRAM swap active, `0` swap used)**:
+    - Idle desktop with 3 live frosted-glass widgets: **`437–440 MB` used (`1531–1533 MB` available)**.
+    - Idle desktop with widgets hidden (`sanos-widgets --hide`, host exited): **`418 MB` used (`1552 MB` available)** (~19–22 MB net overhead for 3 active widgets).
+    - Top processes (RSS): `sanos-shell` `84.7 MB`, `sanos-widgets --host` `68.7 MB` (shared pages included), `sanos-welcome` `55.4 MB`, `labwc` (`pixman`) `40.7 MB`, `NetworkManager` `19.7 MB`, `lxpolkit` `18.8 MB`, `wireplumber` `15.6 MB`, `pipewire` `11.7 MB`.
+  - **Widget Gallery (`v19g-gallery.png`)**: Verified searchable 15-widget gallery with SVG icons, `Add to Desktop`, `Remove (1)`, `Restore Defaults`, `Widgets Visible` toggle; widgets stay behind normal windows (`Layer.BOTTOM`).
+  - **Hide Widgets (`v19g-hidden.png`)**: Verified all 3 widgets disappeared cleanly and `sanos-widgets --host` exited.
+- **Not Yet Tested Live**: Audible startup sound playback (cloud QEMU has no audio output device attached), interactive `sanos-settings → Sound` screenshot, visual capture of Plymouth `"Restarting SanOS..."` / `"Shutting down SanOS..."` closing frame on `tty1`, physical battery/thermal sensors, live Open-Meteo weather fetch, MPRIS `playerctl` playback, and bare-metal GPU rendering (`GLES2`).

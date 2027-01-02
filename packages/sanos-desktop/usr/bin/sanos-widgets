@@ -1,158 +1,1166 @@
 #!/usr/bin/env python3
-"""SanOS Widgets Panel — Live real Linux telemetry, calendar, and offline quick notes."""
+"""SanOS Desktop Widgets Host & Gallery — Native Windows 7-inspired GTK3/Cairo gadgets.
+
+Modes:
+  sanos-widgets --host              Run floating desktop widget host daemon
+  sanos-widgets --gallery           Open Widget Gallery (default)
+  sanos-widgets --settings          Open Widget Gallery & Defaults tab
+  sanos-widgets --show / --hide     Show or hide all desktop widgets persistently
+  sanos-widgets --toggle            Toggle desktop widgets visibility
+  sanos-widgets --restore-defaults  Restore default desktop widgets layout
+"""
 
 import datetime
+import math
+import os
 import shutil
+import signal
+import subprocess
 import sys
+import threading
+import time
+import urllib.parse
 from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango
+
+HAS_LAYER_SHELL = False
+try:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell
+    HAS_LAYER_SHELL = True
+except Exception:
+    GtkLayerShell = None
 
 sys.path.insert(0, "/usr/lib/sanos")
-from sanos_config import CONFIG_DIR, apply_gtk_theme, load_config
+from sanos_config import STATE_DIR, apply_gtk_theme, is_wayland, launch_app, load_config, resolve_theme, save_config
+import sanos_widgets_core as wc
 
-NOTES_FILE = CONFIG_DIR / "notes.txt"
+HOST_PID_FILE = STATE_DIR / "widgets.pid"
 
 
-def read_cpu_times() -> tuple[int, int]:
+def _use_layer_shell() -> bool:
+    return is_wayland() and HAS_LAYER_SHELL and GtkLayerShell.is_supported()
+
+
+def _signal_host(sig: int = signal.SIGUSR1) -> bool:
+    if HOST_PID_FILE.exists():
+        try:
+            pid = int(HOST_PID_FILE.read_text(encoding="utf-8").strip())
+            os.kill(pid, sig)
+            return True
+        except Exception:
+            pass
+    return False
+
+
+def _ensure_host_running() -> None:
+    if _signal_host(0):
+        return
     try:
-        vals = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:]))
-        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
-        return idle, sum(vals)
+        subprocess.Popen(
+            [sys.argv[0], "--host"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     except Exception:
-        return 0, 1
+        pass
 
 
-def read_mem_pct() -> tuple[float, str]:
-    try:
-        info = {}
-        for ln in Path("/proc/meminfo").read_text().splitlines():
-            p = ln.split(":")
-            if len(p) == 2:
-                info[p[0]] = int(p[1].strip().split()[0])
-        tot = info.get("MemTotal", 1)
-        avail = info.get("MemAvailable", 0)
-        used = tot - avail
-        return used / tot, f"{used/1024:.0f} MB / {tot/1024:.0f} MB"
-    except Exception:
-        return 0.0, "Unknown"
+def _hex_to_rgb(hexc: str, fallback=(0.12, 0.14, 0.18)) -> tuple[float, float, float]:
+    h = (hexc or "").strip().lstrip("#")
+    if len(h) == 6:
+        try:
+            return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+        except Exception:
+            pass
+    return fallback
 
 
-def read_disk_pct() -> tuple[float, str]:
-    u = shutil.disk_usage("/")
-    return u.used / max(1, u.total), f"{u.used/(1024**3):.1f} / {u.total/(1024**3):.1f} GB"
+class DesktopWidgetWindow(Gtk.Window):
+    def __init__(self, host, inst: dict):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.host = host
+        self.inst = inst
+        self.wid = inst["id"]
+        self.wtype = inst["type"]
+        self.app_cfg = inst.setdefault("appearance", dict(wc.DEFAULT_APPEARANCE))
+        self.wcfg = inst.setdefault("config", {})
 
+        self._prev_cpu = wc.read_cpu_times()
+        self._prev_net = (wc.read_net_bytes(), time.monotonic())
+        self._drag_origin = None
+        self._timers = []
+        self._photo_idx = 0
+        self._photo_list = []
 
-def read_uptime() -> str:
-    try:
-        secs = int(float(Path("/proc/uptime").read_text().split()[0]))
-        h, rem = divmod(secs, 3600)
-        m, _ = divmod(rem, 60)
-        return f"{h}h {m}m"
-    except Exception:
-        return "Unknown"
+        self.set_title(f"SanOS Widget — {self.wtype}")
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_app_paintable(True)
+        self.get_style_context().add_class("sanos-widget-win")
+        visual = self.get_screen().get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
 
+        w = int(inst.get("width", 220))
+        h = int(inst.get("height", 160))
+        self.set_default_size(w, h)
+        self.set_size_request(max(160, w), max(110, h))
+        self._apply_window_layer()
+        self._glass_params = ((0.086, 0.102, 0.141), 0.80, (1.0, 1.0, 1.0), 0.18, 16)
+        self._apply_widget_css()
+        self.connect("draw", self._draw_glass_surface)
 
-class WidgetsWindow(Gtk.Window):
-    def __init__(self):
-        super().__init__(title="SanOS Widgets")
-        self.set_default_size(360, 620)
-        self.set_position(Gtk.WindowPosition.CENTER)
-        self.set_icon_name("utilities-system-monitor")
-        self._prev_cpu = read_cpu_times()
+        # Root container with subtle hover chrome (drag + settings + close)
+        self.root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.root_box.get_style_context().add_class("sanos-widget-surface")
+        self.root_box.set_border_width(12)
+        self.add(self.root_box)
+
+        # Compact drag/action header bar
+        hdr_ev = Gtk.EventBox()
+        hdr_ev.set_visible_window(False)
+        hdr_ev.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+        )
+        hdr_ev.connect("button-press-event", self._on_drag_start)
+        hdr_ev.connect("motion-notify-event", self._on_drag_motion)
+        hdr_ev.connect("button-release-event", self._on_drag_end)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        spec = wc.CATALOG_BY_TYPE.get(self.wtype, {"name": self.wtype})
+        tl = Gtk.Label(xalign=0)
+        tl.set_markup(f"<small><b>{GLib.markup_escape_text(spec['name'])}</b></small>")
+        tl.set_opacity(0.75)
+        hdr.pack_start(tl, True, True, 0)
+
+        cfg_btn = Gtk.Button()
+        cfg_btn.set_tooltip_text("Widget Settings")
+        cfg_btn.get_style_context().add_class("flat")
+        cfg_btn.add(Gtk.Image.new_from_icon_name("preferences-system-symbolic", Gtk.IconSize.MENU))
+        cfg_btn.connect("clicked", lambda *_: self._open_settings_dialog())
+        hdr.pack_end(cfg_btn, False, False, 0)
+
+        rm_btn = Gtk.Button()
+        rm_btn.set_tooltip_text("Remove Widget")
+        rm_btn.get_style_context().add_class("flat")
+        rm_btn.add(Gtk.Image.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU))
+        rm_btn.connect("clicked", lambda *_: self.host.remove_widget(self.wid))
+        hdr.pack_end(rm_btn, False, False, 0)
+
+        hdr_ev.add(hdr)
+        self.root_box.pack_start(hdr_ev, False, False, 0)
+
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.root_box.pack_start(self.body, True, True, 0)
+
+        # Build specific widget UI
+        builder = getattr(self, f"_build_{self.wtype.replace('-', '_')}", None)
+        if builder:
+            builder()
+        else:
+            self.body.pack_start(Gtk.Label(label=f"Unknown widget: {self.wtype}"), True, True, 0)
+
+        self.connect("destroy", self._cleanup_timers)
+        self.show_all()
+
+    def _draw_glass_surface(self, widget, cr):
+        import cairo
+        w = widget.get_allocated_width()
+        h = widget.get_allocated_height()
+        bg_rgb, alpha, bdr_rgb, bdr_a, radius = self._glass_params
+        r = max(4.0, min(float(radius), min(w, h) / 2.0 - 1.0))
+
+        # Clear outer window transparently for crisp rounded corners
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.restore()
+
+        def rounded_rect(x, y, rw, rh, rad):
+            cr.new_sub_path()
+            cr.arc(x + rw - rad, y + rad, rad, -math.pi / 2, 0)
+            cr.arc(x + rw - rad, y + rh - rad, rad, 0, math.pi / 2)
+            cr.arc(x + rad, y + rh - rad, rad, math.pi / 2, math.pi)
+            cr.arc(x + rad, y + rad, rad, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+
+        # Main frosted glass fill with subtle vertical sheen
+        rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, r)
+        grad = cairo.LinearGradient(0, 0, 0, h)
+        br, bg, bb = bg_rgb
+        grad.add_color_stop_rgba(0.0, min(1.0, br + 0.045), min(1.0, bg + 0.050), min(1.0, bb + 0.065), min(1.0, alpha + 0.04))
+        grad.add_color_stop_rgba(1.0, br, bg, bb, alpha)
+        cr.set_source(grad)
+        cr.fill_preserve()
+
+        # Crisp 1px glass edge highlight
+        cr.set_source_rgba(bdr_rgb[0], bdr_rgb[1], bdr_rgb[2], bdr_a)
+        cr.set_line_width(1.0)
+        cr.stroke()
+        return False
+
+    def _apply_window_layer(self):
+        x = int(self.inst.get("x", 60))
+        y = int(self.inst.get("y", 60))
+        w = int(self.inst.get("width", 220))
+        h = int(self.inst.get("height", 160))
+        try:
+            disp = Gdk.Display.get_default()
+            mon = disp.get_primary_monitor() or disp.get_monitor(0)
+            if mon:
+                geo = mon.get_geometry()
+                x = max(12, min(x, max(12, geo.width - w - 16)))
+                y = max(34, min(y, max(34, geo.height - h - 84)))
+        except Exception:
+            x = max(0, x)
+            y = max(34, y)
+        top = bool(self.app_cfg.get("always_on_top", False))
+        if _use_layer_shell():
+            GtkLayerShell.init_for_window(self)
+            GtkLayerShell.set_layer(
+                self,
+                GtkLayerShell.Layer.TOP if top else GtkLayerShell.Layer.BOTTOM,
+            )
+            GtkLayerShell.set_exclusive_zone(self, 0)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, x)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, y)
+        else:
+            self.set_keep_above(top)
+            self.set_keep_below(not top)
+            self.move(x, y)
+
+    def _apply_widget_css(self):
+        gcfg = load_config()
+        w_theme = str(self.app_cfg.get("theme", "auto")).lower()
+        if w_theme == "auto":
+            w_theme = resolve_theme(gcfg)
+        alpha = max(0.25, min(1.0, float(self.app_cfg.get("transparency", 0.80))))
+        if gcfg.get("reduced_effects") or not gcfg.get("transparency", True):
+            alpha = 0.96
+        radius = max(4, min(28, int(self.app_cfg.get("border_radius", 16))))
+        fsize = max(9, min(20, int(self.app_cfg.get("font_size", 11))))
+
+        custom_bg = str(self.app_cfg.get("bg_color", "") or "")
+        if self.wtype == "sticky-note" and not custom_bg:
+            custom_bg = wc.STICKY_STYLES.get(self.wcfg.get("style", "amber"), "#78350f")
+
+        if custom_bg:
+            bg_rgb = _hex_to_rgb(custom_bg)
+            bdr_rgb, bdr_a = (1.0, 1.0, 1.0), 0.24
+            fg = "#f8fafc"
+        elif w_theme == "light":
+            bg_rgb = (0.965, 0.975, 0.990)
+            bdr_rgb, bdr_a = (0.06, 0.09, 0.16), 0.16
+            fg = "#0f172a"
+        else:
+            bg_rgb = (0.086, 0.102, 0.145)
+            bdr_rgb, bdr_a = (1.0, 1.0, 1.0), 0.19
+            fg = "#f1f5f9"
+
+        self._glass_params = (bg_rgb, alpha, bdr_rgb, bdr_a, radius)
+        self.queue_draw()
+
+        css = (
+            f"window.sanos-widget-win {{ background-color: transparent; background-image: none; border: none; box-shadow: none; }} "
+            f".sanos-widget-surface {{ background-color: transparent; color: {fg}; font-size: {fsize}px; }} "
+            f".sanos-widget-surface label {{ color: {fg}; }} "
+            f".sanos-widget-surface button.flat {{ padding: 2px; min-height: 20px; min-width: 20px; }}"
+        )
+        prov = Gtk.CssProvider()
+        try:
+            prov.load_from_data(css.encode("utf-8"))
+            self.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            if hasattr(self, "root_box"):
+                self.root_box.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        except Exception:
+            pass
+
+    def _add_timer(self, seconds: int, fn):
+        tid = GLib.timeout_add_seconds(max(1, int(seconds)), fn)
+        self._timers.append(tid)
+        return tid
+
+    def _cleanup_timers(self, *_):
+        for tid in self._timers:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+        self._timers.clear()
+
+    def _on_drag_start(self, _w, event):
+        if event.button == 1:
+            self._drag_origin = (event.x_root, event.y_root, int(self.inst.get("x", 60)), int(self.inst.get("y", 60)))
+            return True
+        return False
+
+    def _on_drag_motion(self, _w, event):
+        if not self._drag_origin:
+            return False
+        sx, sy, ox, oy = self._drag_origin
+        nx = max(0, int(ox + (event.x_root - sx)))
+        ny = max(28, int(oy + (event.y_root - sy)))
+        self.inst["x"], self.inst["y"] = nx, ny
+        if _use_layer_shell():
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, nx)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, ny)
+        else:
+            self.move(nx, ny)
+        return True
+
+    def _on_drag_end(self, _w, _event):
+        if self._drag_origin:
+            self._drag_origin = None
+            self.host.persist()
+            return True
+        return False
+
+    def _open_settings_dialog(self):
+        dlg = Gtk.Dialog(title="Widget Settings", transient_for=None, modal=False)
+        dlg.set_default_size(340, 420)
+        dlg.set_icon_name("sanos-logo")
+        box = dlg.get_content_area()
+        box.set_spacing(10)
+        box.set_border_width(14)
+
+        def row(label, widget):
+            hb = Gtk.Box(spacing=8)
+            hb.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+            hb.pack_end(widget, False, False, 0)
+            box.pack_start(hb, False, False, 0)
+
+        sz_cb = Gtk.ComboBoxText()
+        for k in ("small", "medium", "large"):
+            sz_cb.append(k, k.title())
+        sz_cb.set_active_id(self.inst.get("size", "small"))
+        row("Size:", sz_cb)
+
+        th_cb = Gtk.ComboBoxText()
+        for k, lbl in (("auto", "Follow System"), ("dark", "Dark"), ("light", "Light")):
+            th_cb.append(k, lbl)
+        th_cb.set_active_id(self.app_cfg.get("theme", "auto"))
+        row("Theme:", th_cb)
+
+        tr_sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.2, 1.0, 0.05)
+        tr_sc.set_size_request(140, -1)
+        tr_sc.set_value(float(self.app_cfg.get("transparency", 0.86)))
+        row("Opacity:", tr_sc)
+
+        fs_sp = Gtk.SpinButton.new_with_range(9, 20, 1)
+        fs_sp.set_value(int(self.app_cfg.get("font_size", 11)))
+        row("Font size:", fs_sp)
+
+        rad_sp = Gtk.SpinButton.new_with_range(4, 28, 1)
+        rad_sp.set_value(int(self.app_cfg.get("border_radius", 14)))
+        row("Corner radius:", rad_sp)
+
+        sh_sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 0.85, 0.05)
+        sh_sc.set_size_request(140, -1)
+        sh_sc.set_value(float(self.app_cfg.get("shadow_intensity", 0.45)))
+        row("Shadow:", sh_sc)
+
+        ref_sp = Gtk.SpinButton.new_with_range(1, 60, 1)
+        ref_sp.set_value(int(self.app_cfg.get("refresh_s", 2)))
+        row("Refresh (sec):", ref_sp)
+
+        aot_sw = Gtk.Switch()
+        aot_sw.set_active(bool(self.app_cfg.get("always_on_top", False)))
+        row("Always on top:", aot_sw)
+
+        # Type-specific quick option
+        fmt_sw = None
+        if self.wtype == "digital-clock":
+            fmt_sw = Gtk.Switch()
+            fmt_sw.set_active(bool(self.wcfg.get("format_24h", False)))
+            row("24-hour format:", fmt_sw)
+
+        style_cb = None
+        if self.wtype == "analog-clock":
+            style_cb = Gtk.ComboBoxText()
+            for s in wc.ANALOG_STYLES:
+                style_cb.append(s, s.replace("-", " ").title())
+            style_cb.set_active_id(self.wcfg.get("style", "classic-dark"))
+            row("Dial style:", style_cb)
+        elif self.wtype == "sticky-note":
+            style_cb = Gtk.ComboBoxText()
+            for s in wc.STICKY_STYLES:
+                style_cb.append(s, s.title())
+            style_cb.set_active_id(self.wcfg.get("style", "amber"))
+            row("Note style:", style_cb)
+
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Apply", Gtk.ResponseType.OK)
+        dlg.show_all()
+        if dlg.run() == Gtk.ResponseType.OK:
+            sz = sz_cb.get_active_id() or "small"
+            self.inst["size"] = sz
+            self.inst["width"], self.inst["height"] = wc.SIZE_PRESETS[sz]
+            self.app_cfg["theme"] = th_cb.get_active_id() or "auto"
+            self.app_cfg["transparency"] = round(tr_sc.get_value(), 2)
+            self.app_cfg["font_size"] = int(fs_sp.get_value())
+            self.app_cfg["border_radius"] = int(rad_sp.get_value())
+            self.app_cfg["shadow_intensity"] = round(sh_sc.get_value(), 2)
+            self.app_cfg["refresh_s"] = int(ref_sp.get_value())
+            self.app_cfg["always_on_top"] = aot_sw.get_active()
+            if fmt_sw is not None:
+                self.wcfg["format_24h"] = fmt_sw.get_active()
+            if style_cb is not None and style_cb.get_active_id():
+                self.wcfg["style"] = style_cb.get_active_id()
+            self.host.persist()
+            self.host.reload_all()
+        dlg.destroy()
+
+    # ---------- 1. Digital Clock ----------
+    def _build_digital_clock(self):
+        t_lbl = Gtk.Label()
+        d_lbl = Gtk.Label()
+        w_lbl = Gtk.Label()
+        w_lbl.set_opacity(0.75)
+        self.body.pack_start(t_lbl, True, True, 2)
+        self.body.pack_start(w_lbl, False, False, 0)
+        self.body.pack_start(d_lbl, False, False, 0)
+
+        def _upd():
+            now = datetime.datetime.now()
+            fmt = "%H:%M:%S" if self.wcfg.get("format_24h", False) else "%I:%M %p"
+            t_lbl.set_markup(f"<span size='xx-large' weight='bold'>{now.strftime(fmt)}</span>")
+            w_lbl.set_text(now.strftime("%A"))
+            d_lbl.set_text(now.strftime("%B %d, %Y"))
+            return True
+
+        _upd()
+        self._add_timer(1, _upd)
+
+    # ---------- 2. Analog Clock ----------
+    def _build_analog_clock(self):
+        import cairo
+        area = Gtk.DrawingArea()
+        area.set_size_request(120, 120)
+
+        def _draw(w, cr):
+            aw, ah = w.get_allocated_width(), w.get_allocated_height()
+            cx, cy = aw / 2.0, ah / 2.0
+            r = min(aw, ah) * 0.44
+            st = self.wcfg.get("style", "classic-dark")
+            if st == "minimal-light":
+                face, rim, tick, hand, sec = (0.96, 0.97, 0.99), (0.55, 0.60, 0.68), (0.15, 0.18, 0.24), (0.10, 0.12, 0.18), (0.90, 0.24, 0.24)
+            elif st == "precision-blue":
+                face, rim, tick, hand, sec = (0.06, 0.12, 0.24), (0.24, 0.52, 0.96), (0.65, 0.82, 1.0), (0.92, 0.96, 1.0), (0.25, 0.80, 1.0)
+            else:
+                face, rim, tick, hand, sec = (0.10, 0.12, 0.16), (0.45, 0.52, 0.62), (0.80, 0.85, 0.92), (0.95, 0.97, 1.0), (0.96, 0.36, 0.34)
+            cr.set_source_rgb(*face)
+            cr.arc(cx, cy, r, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(*rim)
+            cr.set_line_width(2.0)
+            cr.arc(cx, cy, r, 0, 2 * math.pi)
+            cr.stroke()
+            cr.set_source_rgb(*tick)
+            for i in range(12):
+                a = i * math.pi / 6.0 - math.pi / 2.0
+                cr.set_line_width(2.0 if i % 3 == 0 else 1.0)
+                cr.move_to(cx + math.cos(a) * (r * 0.80), cy + math.sin(a) * (r * 0.80))
+                cr.line_to(cx + math.cos(a) * (r * 0.92), cy + math.sin(a) * (r * 0.92))
+                cr.stroke()
+            now = datetime.datetime.now()
+            sa = (now.second / 60.0) * 2 * math.pi - math.pi / 2.0
+            ma = ((now.minute + now.second / 60.0) / 60.0) * 2 * math.pi - math.pi / 2.0
+            ha = (((now.hour % 12) + now.minute / 60.0) / 12.0) * 2 * math.pi - math.pi / 2.0
+            cr.set_source_rgb(*hand)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_line_width(3.2)
+            cr.move_to(cx, cy)
+            cr.line_to(cx + math.cos(ha) * (r * 0.50), cy + math.sin(ha) * (r * 0.50))
+            cr.stroke()
+            cr.set_line_width(2.2)
+            cr.move_to(cx, cy)
+            cr.line_to(cx + math.cos(ma) * (r * 0.72), cy + math.sin(ma) * (r * 0.72))
+            cr.stroke()
+            cr.set_source_rgb(*sec)
+            cr.set_line_width(1.3)
+            cr.move_to(cx, cy)
+            cr.line_to(cx + math.cos(sa) * (r * 0.82), cy + math.sin(sa) * (r * 0.82))
+            cr.stroke()
+            cr.arc(cx, cy, 3.0, 0, 2 * math.pi)
+            cr.fill()
+            return False
+
+        area.connect("draw", _draw)
+        self.body.pack_start(area, True, True, 0)
+        self._add_timer(1, lambda: (area.queue_draw(), True)[1])
+
+    # ---------- 3. Calendar ----------
+    def _build_calendar(self):
+        cal = Gtk.Calendar()
+        cal.set_display_options(
+            Gtk.CalendarDisplayOptions.SHOW_HEADING
+            | Gtk.CalendarDisplayOptions.SHOW_DAY_NAMES
+        )
+        self.body.pack_start(cal, True, True, 0)
+
+    # ---------- 4. Weather (optional HTTPS + offline cache) ----------
+    def _build_weather(self):
+        loc = str(self.wcfg.get("location", "New Delhi"))
+        temp_l = Gtk.Label(xalign=0)
+        cond_l = Gtk.Label(xalign=0)
+        cond_l.set_line_wrap(True)
+        meta_l = Gtk.Label(xalign=0)
+        meta_l.set_line_wrap(True)
+        meta_l.set_opacity(0.68)
+        row = Gtk.Box(spacing=6)
+        loc_e = Gtk.Entry()
+        loc_e.set_text(loc)
+        loc_e.set_width_chars(10)
+        ref_b = Gtk.Button(label="Refresh")
+        row.pack_start(loc_e, True, True, 0)
+        row.pack_end(ref_b, False, False, 0)
+        self.body.pack_start(temp_l, False, False, 0)
+        self.body.pack_start(cond_l, False, False, 0)
+        self.body.pack_start(meta_l, True, True, 0)
+        self.body.pack_end(row, False, False, 0)
+
+        def _render(data: dict):
+            tc = data.get("temp_c")
+            temp_l.set_markup(f"<span size='x-large' weight='bold'>{f'{tc:.1f} C' if tc is not None else '-- C'}</span>")
+            cond_l.set_text(f"{data.get('location', loc)} — {data.get('condition', 'Unavailable')}")
+            if data.get("error"):
+                meta_l.set_text(data["error"])
+            else:
+                meta_l.set_text(f"Humidity {data.get('humidity', '--')}%  ·  Wind {data.get('wind_kmh', '--')} km/h")
+            return False
+
+        cached = wc.load_weather_cache(loc)
+        if cached:
+            _render(cached)
+        else:
+            _render({"location": loc, "temp_c": None, "condition": "Offline / not refreshed", "error": "Click Refresh to fetch optional online weather."})
+
+        def _do_fetch(*_):
+            new_loc = loc_e.get_text().strip() or loc
+            self.wcfg["location"] = new_loc
+            self.host.persist()
+            def _bg():
+                res = wc.fetch_weather(new_loc, float(self.wcfg.get("lat", 28.6139)), float(self.wcfg.get("lon", 77.2090)))
+                GLib.idle_add(_render, res)
+            threading.Thread(target=_bg, daemon=True).start()
+
+        ref_b.connect("clicked", _do_fetch)
+
+    # ---------- 5. System Monitor ----------
+    def _build_system_monitor(self):
+        cpu_b = Gtk.ProgressBar(show_text=True)
+        ram_b = Gtk.ProgressBar(show_text=True)
+        dsk_b = Gtk.ProgressBar(show_text=True)
+        net_l = Gtk.Label(xalign=0)
+        net_l.set_opacity(0.80)
+        tmp_l = Gtk.Label(xalign=0)
+        tmp_l.set_opacity(0.75)
+        for lbl, bar in (("CPU", cpu_b), ("RAM", ram_b), ("Disk (/)", dsk_b)):
+            self.body.pack_start(bar, False, False, 0)
+            bar.set_text(lbl)
+        self.body.pack_start(net_l, False, False, 0)
+        self.body.pack_start(tmp_l, False, False, 0)
+
+        def _upd():
+            idle2, tot2 = wc.read_cpu_times()
+            di = idle2 - self._prev_cpu[0]
+            dt = max(1, tot2 - self._prev_cpu[1])
+            self._prev_cpu = (idle2, tot2)
+            cp = max(0.0, min(1.0, 1.0 - di / dt))
+            cpu_b.set_fraction(cp)
+            cpu_b.set_text(f"CPU {cp * 100:.0f}%")
+
+            rf, ru, rt = wc.read_mem_info()
+            ram_b.set_fraction(rf)
+            ram_b.set_text(f"RAM {ru}/{rt} MB")
+
+            df, du, dfree, dtot = wc.read_disk_info("/")
+            dsk_b.set_fraction(df)
+            dsk_b.set_text(f"Disk {du:.1f}/{dtot:.1f} GB")
+
+            now_t = time.monotonic()
+            rx2, tx2 = wc.read_net_bytes()
+            (rx1, tx1), t1 = self._prev_net
+            el = max(0.2, now_t - t1)
+            self._prev_net = ((rx2, tx2), now_t)
+            net_l.set_text(f"Net  DL {wc.human_rate((rx2 - rx1) / el)}  ·  UL {wc.human_rate((tx2 - tx1) / el)}")
+
+            temp = wc.read_cpu_temperature()
+            tmp_l.set_text(f"Temp: {temp} C" if temp is not None else "Temp sensor: unavailable")
+            return True
+
+        _upd()
+        self._add_timer(int(self.app_cfg.get("refresh_s", 2)), _upd)
+
+    # ---------- 6. CPU & RAM Gadget (compact dual gauge) ----------
+    def _build_cpu_ram_gauge(self):
+        state = {"cpu": 0.0, "ram": 0.0}
+        area = Gtk.DrawingArea()
+        area.set_size_request(140, 96)
+
+        def _draw(w, cr):
+            aw, ah = w.get_allocated_width(), w.get_allocated_height()
+            for idx, (label, frac, color) in enumerate([
+                ("CPU", state["cpu"], (0.23, 0.56, 0.98)),
+                ("RAM", state["ram"], (0.12, 0.78, 0.52)),
+            ]):
+                cx = aw * (0.28 if idx == 0 else 0.72)
+                cy = ah * 0.50
+                rad = min(aw * 0.19, ah * 0.36)
+                cr.set_source_rgba(1, 1, 1, 0.14)
+                cr.set_line_width(7.0)
+                cr.arc(cx, cy, rad, 0, 2 * math.pi)
+                cr.stroke()
+                cr.set_source_rgb(*color)
+                cr.arc(cx, cy, rad, -math.pi / 2.0, -math.pi / 2.0 + max(0.02, frac) * 2 * math.pi)
+                cr.stroke()
+                cr.set_source_rgba(0.95, 0.97, 1.0, 0.95)
+                cr.set_font_size(11)
+                txt = f"{int(round(frac * 100))}%"
+                e = cr.text_extents(txt)
+                cr.move_to(cx - e.width / 2.0, cy + e.height / 2.0 - 2)
+                cr.show_text(txt)
+                e2 = cr.text_extents(label)
+                cr.move_to(cx - e2.width / 2.0, cy + rad + 13)
+                cr.show_text(label)
+            return False
+
+        area.connect("draw", _draw)
+        self.body.pack_start(area, True, True, 0)
+
+        def _upd():
+            idle2, tot2 = wc.read_cpu_times()
+            di = idle2 - self._prev_cpu[0]
+            dt = max(1, tot2 - self._prev_cpu[1])
+            self._prev_cpu = (idle2, tot2)
+            state["cpu"] = max(0.0, min(1.0, 1.0 - di / dt))
+            state["ram"] = wc.read_mem_info()[0]
+            area.queue_draw()
+            return True
+
+        _upd()
+        self._add_timer(int(self.app_cfg.get("refresh_s", 2)), _upd)
+
+    # ---------- 7. Battery ----------
+    def _build_battery(self):
+        pct_l = Gtk.Label(xalign=0)
+        st_l = Gtk.Label(xalign=0)
+        bar = Gtk.ProgressBar()
+        self.body.pack_start(pct_l, False, False, 0)
+        self.body.pack_start(bar, False, False, 0)
+        self.body.pack_start(st_l, False, False, 0)
+
+        def _upd():
+            info = wc.read_battery_info()
+            if not info:
+                pct_l.set_markup("<b>No Battery Detected</b>")
+                st_l.set_text("AC desktop or VM (no BAT* sensor).")
+                bar.set_fraction(0.0)
+                return True
+            pct_l.set_markup(f"<span size='x-large' weight='bold'>{info['percent']}%</span>")
+            bar.set_fraction(info["percent"] / 100.0)
+            st_l.set_text(f"{info['status']}{(' · ' + info['eta']) if info['eta'] else ''}")
+            return True
+
+        _upd()
+        self._add_timer(15, _upd)
+
+    # ---------- 8. Notes (multi-note autosave) ----------
+    def _build_notes(self):
+        combo = Gtk.ComboBoxText()
+        names = wc.list_notes()
+        for nm in names:
+            combo.append(nm, nm)
+        active = str(self.wcfg.get("active_note", names[0]))
+        if active not in names:
+            combo.append(active, active)
+        combo.set_active_id(active)
+
+        new_b = Gtk.Button(label="+")
+        new_b.set_tooltip_text("New Note")
+        top = Gtk.Box(spacing=4)
+        top.pack_start(combo, True, True, 0)
+        top.pack_end(new_b, False, False, 0)
 
         sc = Gtk.ScrolledWindow()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_border_width(16)
-        sc.add(box)
-        self.add(sc)
+        tv = Gtk.TextView()
+        tv.set_wrap_mode(Gtk.WrapMode.WORD)
+        tv.get_buffer().set_text(wc.read_note(active))
+        sc.add(tv)
+        self.body.pack_start(top, False, False, 0)
+        self.body.pack_start(sc, True, True, 0)
 
-        # Clock card
-        cc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        cc.get_style_context().add_class("sanos-card")
-        self.clock_lbl = Gtk.Label(xalign=0)
-        self.date_lbl = Gtk.Label(xalign=0)
-        cc.pack_start(self.clock_lbl, False, False, 0)
-        cc.pack_start(self.date_lbl, False, False, 0)
-        box.pack_start(cc, False, False, 0)
+        def _save():
+            cur = combo.get_active_id() or active
+            buf = tv.get_buffer()
+            wc.write_note(cur, buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True))
+            return False
 
-        # Live System Telemetry card
-        mc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        mc.get_style_context().add_class("sanos-card")
-        hdr = Gtk.Label(xalign=0)
-        hdr.set_markup("<b>System Health (Live)</b>")
-        mc.pack_start(hdr, False, False, 0)
-        self.cpu_bar = Gtk.ProgressBar(show_text=True)
-        self.ram_bar = Gtk.ProgressBar(show_text=True)
-        self.disk_bar = Gtk.ProgressBar(show_text=True)
-        self.meta_lbl = Gtk.Label(xalign=0)
-        for lbl, bar in [("CPU", self.cpu_bar), ("RAM", self.ram_bar), ("Disk (/)", self.disk_bar)]:
-            mc.pack_start(Gtk.Label(label=lbl, xalign=0), False, False, 0)
-            mc.pack_start(bar, False, False, 0)
-        mc.pack_start(self.meta_lbl, False, False, 2)
-        box.pack_start(mc, False, False, 0)
+        tv.get_buffer().connect("changed", lambda *_: GLib.timeout_add(450, _save))
 
-        # Offline Quick Notes card
-        nc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        nc.get_style_context().add_class("sanos-card")
-        nh = Gtk.Label(xalign=0)
-        nh.set_markup("<b>Quick Notes (Saved Locally)</b>")
-        nc.pack_start(nh, False, False, 0)
-        self.notes_tv = Gtk.TextView()
-        self.notes_tv.set_wrap_mode(Gtk.WrapMode.WORD)
-        self.notes_tv.set_size_request(-1, 140)
-        if NOTES_FILE.exists():
-            self.notes_tv.get_buffer().set_text(NOTES_FILE.read_text(encoding="utf-8"))
-        save_btn = Gtk.Button(label="Save Notes")
-        save_btn.connect("clicked", self._save_notes)
-        nc.pack_start(self.notes_tv, True, True, 0)
-        nc.pack_start(save_btn, False, False, 0)
-        box.pack_start(nc, False, False, 0)
+        def _on_sel(c):
+            nid = c.get_active_id()
+            if nid:
+                self.wcfg["active_note"] = nid
+                self.host.persist()
+                tv.get_buffer().set_text(wc.read_note(nid))
 
-        # Calendar card
-        cal = Gtk.Calendar()
-        box.pack_start(cal, False, False, 0)
+        combo.connect("changed", _on_sel)
 
-        self._refresh()
-        GLib.timeout_add_seconds(2, self._refresh)
+        def _new_note(_b):
+            nn = f"Note {len(wc.list_notes()) + 1}"
+            wc.write_note(nn, "")
+            combo.append(nn, nn)
+            combo.set_active_id(nn)
 
-    def _save_notes(self, _):
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        buf = self.notes_tv.get_buffer()
-        txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
-        NOTES_FILE.write_text(txt, encoding="utf-8")
+        new_b.connect("clicked", _new_note)
 
-    def _refresh(self) -> bool:
-        now = datetime.datetime.now()
-        self.clock_lbl.set_markup(f"<span size='xx-large' weight='bold'>{now.strftime('%H:%M')}</span>")
-        self.date_lbl.set_text(now.strftime("%A, %B %d, %Y"))
+    # ---------- 9. Photo Slideshow (local folder only) ----------
+    def _build_photo_slideshow(self):
+        img = Gtk.Image()
+        info_l = Gtk.Label(label="Select a local image folder", xalign=0)
+        info_l.set_ellipsize(Pango.EllipsizeMode.END)
+        img.set_size_request(180, 110)
 
-        idle2, tot2 = read_cpu_times()
-        d_idle = idle2 - self._prev_cpu[0]
-        d_tot = max(1, tot2 - self._prev_cpu[1])
-        self._prev_cpu = (idle2, tot2)
-        cpu_pct = max(0.0, min(1.0, 1.0 - (d_idle / d_tot)))
-        self.cpu_bar.set_fraction(cpu_pct)
-        self.cpu_bar.set_text(f"{cpu_pct * 100:.0f}%")
+        ctrl = Gtk.Box(spacing=4)
+        pause_b = Gtk.ToggleButton(label="Pause" if not self.wcfg.get("paused") else "Resume")
+        pause_b.set_active(bool(self.wcfg.get("paused", False)))
+        pick_b = Gtk.Button(label="Folder")
+        ctrl.pack_start(pause_b, False, False, 0)
+        ctrl.pack_end(pick_b, False, False, 0)
 
-        rp, rt = read_mem_pct()
-        self.ram_bar.set_fraction(rp)
-        self.ram_bar.set_text(rt)
+        self.body.pack_start(img, True, True, 0)
+        self.body.pack_start(info_l, False, False, 0)
+        self.body.pack_end(ctrl, False, False, 0)
 
-        dp, dt = read_disk_pct()
-        self.disk_bar.set_fraction(dp)
-        self.disk_bar.set_text(dt)
+        def _reload_photos():
+            self._photo_list = wc.list_local_photos(str(self.wcfg.get("folder", Path.home() / "Pictures")))
+            self._photo_idx = 0
 
-        mode = load_config().get("performance_mode", "balanced").title()
-        self.meta_lbl.set_text(f"Uptime: {read_uptime()}  ·  Mode: {mode}")
-        return True
+        def _show_cur():
+            if not self._photo_list:
+                info_l.set_text("No local images in selected folder")
+                return True
+            p = self._photo_list[self._photo_idx % len(self._photo_list)]
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(p), max(160, int(self.inst.get("width", 220)) - 26), max(90, int(self.inst.get("height", 160)) - 76), True)
+                img.set_from_pixbuf(pb)
+                info_l.set_text(p.name)
+            except Exception:
+                info_l.set_text(f"Cannot load {p.name}")
+            return True
+
+        def _step():
+            if not pause_b.get_active() and self._photo_list:
+                self._photo_idx = (self._photo_idx + 1) % len(self._photo_list)
+                _show_cur()
+            return True
+
+        def _pick(_b):
+            dlg = Gtk.FileChooserDialog(title="Choose Local Photo Folder", action=Gtk.FileChooserAction.SELECT_FOLDER)
+            dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+            if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
+                self.wcfg["folder"] = dlg.get_filename()
+                self.host.persist()
+                _reload_photos()
+                _show_cur()
+            dlg.destroy()
+
+        pause_b.connect("toggled", lambda b: (self.wcfg.__setitem__("paused", b.get_active()), b.set_label("Resume" if b.get_active() else "Pause"), self.host.persist()))
+        pick_b.connect("clicked", _pick)
+        _reload_photos()
+        _show_cur()
+        self._add_timer(max(3, int(self.wcfg.get("interval_s", 8))), _step)
+
+    # ---------- 10. Music Control (real MPRIS via playerctl) ----------
+    def _build_music(self):
+        title_l = Gtk.Label(xalign=0)
+        title_l.set_ellipsize(Pango.EllipsizeMode.END)
+        art_l = Gtk.Label(xalign=0)
+        art_l.set_opacity(0.75)
+        art_l.set_ellipsize(Pango.EllipsizeMode.END)
+        btns = Gtk.Box(spacing=6, homogeneous=True)
+        for ico, cmd in (("media-skip-backward-symbolic", "previous"), ("media-playback-start-symbolic", "play-pause"), ("media-skip-forward-symbolic", "next")):
+            b = Gtk.Button()
+            b.add(Gtk.Image.new_from_icon_name(ico, Gtk.IconSize.MENU))
+            b.connect("clicked", lambda *_, c=cmd: subprocess.Popen(["playerctl", c], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if shutil.which("playerctl") else None)
+            btns.pack_start(b, True, True, 0)
+        self.body.pack_start(title_l, False, False, 0)
+        self.body.pack_start(art_l, True, True, 0)
+        self.body.pack_end(btns, False, False, 0)
+
+        def _upd():
+            m = wc.read_mpris_status()
+            title_l.set_markup(f"<b>{GLib.markup_escape_text(m['title'])}</b>")
+            art_l.set_text(m["artist"] or m["status"])
+            return True
+
+        _upd()
+        self._add_timer(3, _upd)
+
+    # ---------- 11. Disk Monitor ----------
+    def _build_disk_monitor(self):
+        mount = str(self.wcfg.get("mount", "/"))
+        hdr_l = Gtk.Label(xalign=0)
+        bar = Gtk.ProgressBar(show_text=True)
+        sub_l = Gtk.Label(xalign=0)
+        sub_l.set_opacity(0.78)
+        self.body.pack_start(hdr_l, False, False, 0)
+        self.body.pack_start(bar, True, False, 0)
+        self.body.pack_start(sub_l, False, False, 0)
+
+        def _upd():
+            frac, used, free, tot = wc.read_disk_info(mount)
+            hdr_l.set_markup(f"<b>Storage ({GLib.markup_escape_text(mount)})</b>")
+            bar.set_fraction(frac)
+            bar.set_text(f"{frac * 100:.0f}% used")
+            sub_l.set_text(f"{free:.1f} GB free of {tot:.1f} GB")
+            return True
+
+        _upd()
+        self._add_timer(20, _upd)
+
+    # ---------- 12. World Clock ----------
+    def _build_world_clock(self):
+        vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.body.pack_start(vb, True, True, 0)
+
+        def _upd():
+            for ch in vb.get_children():
+                vb.remove(ch)
+            zones = self.wcfg.get("zones", ["Asia/Kolkata", "UTC", "America/New_York", "Europe/London"])
+            for city, tm, dt in wc.read_world_clock(zones):
+                r = Gtk.Box(spacing=6)
+                r.pack_start(Gtk.Label(label=city, xalign=0), True, True, 0)
+                tl = Gtk.Label(xalign=1)
+                tl.set_markup(f"<b>{tm}</b>  <small>{dt}</small>")
+                r.pack_end(tl, False, False, 0)
+                vb.pack_start(r, False, False, 0)
+            vb.show_all()
+            return True
+
+        _upd()
+        self._add_timer(15, _upd)
+
+    # ---------- 13. Network ----------
+    def _build_network(self):
+        st_l = Gtk.Label(xalign=0)
+        sig_l = Gtk.Label(xalign=0)
+        spd_l = Gtk.Label(xalign=0)
+        spd_l.set_opacity(0.82)
+        self.body.pack_start(st_l, False, False, 0)
+        self.body.pack_start(sig_l, False, False, 0)
+        self.body.pack_start(spd_l, False, False, 0)
+
+        def _upd():
+            info = wc.read_network_status()
+            st_l.set_markup(f"<b>{GLib.markup_escape_text(info['name'])}</b>")
+            if info["signal"] is not None:
+                sig_l.set_text(f"Wi-Fi signal: {info['signal']}%")
+            elif info["connected"]:
+                sig_l.set_text(f"Type: {info['type']}")
+            else:
+                sig_l.set_text("Disconnected")
+            now_t = time.monotonic()
+            rx2, tx2 = wc.read_net_bytes()
+            (rx1, tx1), t1 = self._prev_net
+            el = max(0.2, now_t - t1)
+            self._prev_net = ((rx2, tx2), now_t)
+            spd_l.set_text(f"DL {wc.human_rate((rx2 - rx1) / el)}  ·  UL {wc.human_rate((tx2 - tx1) / el)}")
+            return True
+
+        _upd()
+        self._add_timer(int(self.app_cfg.get("refresh_s", 2)), _upd)
+
+    # ---------- 14. Sticky Notes ----------
+    def _build_sticky_note(self):
+        nid = str(self.wcfg.get("note_id", self.wid))
+        sc = Gtk.ScrolledWindow()
+        tv = Gtk.TextView()
+        tv.set_wrap_mode(Gtk.WrapMode.WORD)
+        tv.get_buffer().set_text(wc.read_note(f"sticky-{nid}"))
+        sc.add(tv)
+        self.body.pack_start(sc, True, True, 0)
+
+        def _save():
+            buf = tv.get_buffer()
+            wc.write_note(f"sticky-{nid}", buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True))
+            return False
+
+        tv.get_buffer().connect("changed", lambda *_: GLib.timeout_add(450, _save))
+
+    # ---------- 15. App Launcher (click + drag-and-drop .desktop) ----------
+    def _build_launcher(self):
+        flow = Gtk.FlowBox()
+        flow.set_max_children_per_line(4)
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_row_spacing(6)
+        flow.set_column_spacing(6)
+
+        def _populate():
+            for ch in flow.get_children():
+                flow.remove(ch)
+            for app in self.wcfg.get("apps", []):
+                b = Gtk.Button()
+                b.get_style_context().add_class("flat")
+                b.set_tooltip_text(app.get("name", "App"))
+                vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                img = Gtk.Image.new_from_icon_name(app.get("icon", "application-x-executable"), Gtk.IconSize.LARGE_TOOLBAR)
+                img.set_pixel_size(24)
+                vb.pack_start(img, False, False, 0)
+                lbl = Gtk.Label(label=str(app.get("name", ""))[:9])
+                vb.pack_start(lbl, False, False, 0)
+                b.add(vb)
+                b.connect("clicked", lambda *_, cmd=app.get("exec", ""): launch_app(cmd))
+                flow.add(b)
+            flow.show_all()
+
+        targets = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
+        flow.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
+
+        def _on_drop(_w, _c, _x, _y, data, _i, _t):
+            for uri in data.get_uris():
+                p = Path(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
+                if p.exists() and p.suffix == ".desktop":
+                    import configparser
+                    cp = configparser.ConfigParser(interpolation=None, strict=False)
+                    cp.read(p, encoding="utf-8")
+                    if "Desktop Entry" in cp:
+                        ent = cp["Desktop Entry"]
+                        apps = self.wcfg.setdefault("apps", [])
+                        apps.append({"name": ent.get("Name", p.stem), "exec": ent.get("Exec", "").split()[0], "icon": ent.get("Icon", "application-x-executable")})
+                        self.host.persist()
+                        _populate()
+
+        flow.connect("drag-data-received", _on_drop)
+        _populate()
+        self.body.pack_start(flow, True, True, 0)
+
+
+class WidgetHost:
+    def __init__(self):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        HOST_PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        self.windows: dict[str, DesktopWidgetWindow] = {}
+        self.state = wc.load_widgets_state()
+        apply_gtk_theme()
+        signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(self.reload_all))
+        signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
+        signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+        self.reload_all()
+
+    def persist(self):
+        wc.save_widgets_state(self.state)
+
+    def remove_widget(self, wid: str):
+        self.state["widgets"] = [w for w in self.state["widgets"] if w.get("id") != wid]
+        self.persist()
+        self.reload_all()
+
+    def reload_all(self):
+        for w in list(self.windows.values()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self.windows.clear()
+        self.state = wc.load_widgets_state()
+        if not self.state.get("visible", True):
+            HOST_PID_FILE.unlink(missing_ok=True)
+            GLib.idle_add(Gtk.main_quit)
+            return False
+        batt_ok = wc.is_battery_present()
+        for inst in self.state.get("widgets", []):
+            if inst.get("type") == "battery" and inst.get("config", {}).get("auto_hide_if_absent", True) and not batt_ok:
+                continue
+            self.windows[inst["id"]] = DesktopWidgetWindow(self, inst)
+        return False
+
+
+class WidgetGalleryWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SanOS Widget Gallery")
+        self.set_default_size(860, 580)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_icon_name("sanos-logo")
+        self.state = wc.load_widgets_state()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_border_width(18)
+        self.add(root)
+
+        hdr = Gtk.Box(spacing=10)
+        t = Gtk.Label(xalign=0)
+        t.set_markup("<span size='x-large' weight='bold'>Widget Gallery</span>  <small>Native offline-first desktop gadgets</small>")
+        hdr.pack_start(t, True, True, 0)
+
+        self.vis_btn = Gtk.ToggleButton(label="Widgets Visible" if self.state.get("visible", True) else "Widgets Hidden")
+        self.vis_btn.set_active(bool(self.state.get("visible", True)))
+        self.vis_btn.connect("toggled", self._toggle_vis)
+        hdr.pack_end(self.vis_btn, False, False, 0)
+
+        rst_b = Gtk.Button(label="Restore Defaults")
+        rst_b.connect("clicked", self._restore_defaults)
+        hdr.pack_end(rst_b, False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        search = Gtk.SearchEntry()
+        search.set_placeholder_text("Search 15 built-in widgets...")
+        search.connect("search-changed", self._filter)
+        root.pack_start(search, False, False, 0)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.grid = Gtk.FlowBox()
+        self.grid.set_max_children_per_line(3)
+        self.grid.set_min_children_per_line(2)
+        self.grid.set_homogeneous(True)
+        self.grid.set_row_spacing(12)
+        self.grid.set_column_spacing(12)
+        self.grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        sc.add(self.grid)
+        root.pack_start(sc, True, True, 0)
+
+        self._populate("")
+
+    def _active_counts(self) -> dict[str, int]:
+        counts = {}
+        for w in self.state.get("widgets", []):
+            counts[w["type"]] = counts.get(w["type"], 0) + 1
+        return counts
+
+    def _populate(self, q: str):
+        for ch in self.grid.get_children():
+            self.grid.remove(ch)
+        counts = self._active_counts()
+        batt_ok = wc.is_battery_present()
+        ql = q.strip().lower()
+        for spec in wc.WIDGET_CATALOG:
+            if ql and ql not in spec["name"].lower() and ql not in spec["description"].lower() and ql not in spec["category"].lower():
+                continue
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("sanos-card")
+            card.set_border_width(10)
+
+            top = Gtk.Box(spacing=8)
+            img = Gtk.Image.new_from_icon_name(spec["icon"], Gtk.IconSize.LARGE_TOOLBAR)
+            img.set_pixel_size(22)
+            top.pack_start(img, False, False, 0)
+            tl = Gtk.Label(xalign=0)
+            tl.set_markup(f"<b>{GLib.markup_escape_text(spec['name'])}</b>")
+            top.pack_start(tl, True, True, 0)
+            cat = Gtk.Label(label=spec["category"], xalign=1)
+            cat.set_opacity(0.60)
+            top.pack_end(cat, False, False, 0)
+            card.pack_start(top, False, False, 0)
+
+            desc = Gtk.Label(label=spec["description"], xalign=0)
+            desc.set_line_wrap(True)
+            desc.set_opacity(0.80)
+            card.pack_start(desc, True, True, 0)
+
+            if spec["type"] == "battery" and not batt_ok:
+                note = Gtk.Label(label="Note: no battery detected on this device.", xalign=0)
+                note.set_opacity(0.60)
+                card.pack_start(note, False, False, 0)
+
+            acts = Gtk.Box(spacing=6)
+            add_b = Gtk.Button(label="Add to Desktop")
+            add_b.get_style_context().add_class("suggested-action")
+            add_b.connect("clicked", lambda *_, wt=spec["type"]: self._add(wt))
+            acts.pack_start(add_b, True, True, 0)
+
+            cnt = counts.get(spec["type"], 0)
+            if cnt > 0:
+                rm_b = Gtk.Button(label=f"Remove ({cnt})")
+                rm_b.connect("clicked", lambda *_, wt=spec["type"]: self._remove_type(wt))
+                acts.pack_end(rm_b, False, False, 0)
+            card.pack_end(acts, False, False, 0)
+            self.grid.add(card)
+        self.grid.show_all()
+
+    def _filter(self, entry):
+        self._populate(entry.get_text())
+
+    def _add(self, wtype: str):
+        self.state = wc.load_widgets_state()
+        self.state["visible"] = True
+        self.state["widgets"].append(wc.make_widget_instance(wtype))
+        wc.save_widgets_state(self.state)
+        self.vis_btn.set_active(True)
+        self.vis_btn.set_label("Widgets Visible")
+        _ensure_host_running()
+        _signal_host(signal.SIGUSR1)
+        self._populate("")
+
+    def _remove_type(self, wtype: str):
+        self.state = wc.load_widgets_state()
+        self.state["widgets"] = [w for w in self.state["widgets"] if w.get("type") != wtype]
+        wc.save_widgets_state(self.state)
+        _signal_host(signal.SIGUSR1)
+        self._populate("")
+
+    def _toggle_vis(self, btn):
+        vis = btn.get_active()
+        btn.set_label("Widgets Visible" if vis else "Widgets Hidden")
+        self.state = wc.load_widgets_state()
+        self.state["visible"] = vis
+        wc.save_widgets_state(self.state)
+        if vis:
+            _ensure_host_running()
+        _signal_host(signal.SIGUSR1)
+
+    def _restore_defaults(self, _b):
+        self.state = wc.default_widgets_state()
+        wc.save_widgets_state(self.state)
+        self.vis_btn.set_active(True)
+        self.vis_btn.set_label("Widgets Visible")
+        _ensure_host_running()
+        _signal_host(signal.SIGUSR1)
+        self._populate("")
 
 
 def main():
+    args = set(sys.argv[1:])
+    if "--show" in args or "--hide" in args or "--toggle" in args:
+        st = wc.load_widgets_state()
+        if "--show" in args:
+            st["visible"] = True
+        elif "--hide" in args:
+            st["visible"] = False
+        else:
+            st["visible"] = not st.get("visible", True)
+        wc.save_widgets_state(st)
+        cfg = load_config()
+        cfg["widgets_visible"] = st["visible"]
+        save_config(cfg)
+        if st["visible"]:
+            _ensure_host_running()
+        _signal_host(signal.SIGUSR1)
+        return
+    if "--restore-defaults" in args:
+        wc.save_widgets_state(wc.default_widgets_state())
+        _ensure_host_running()
+        _signal_host(signal.SIGUSR1)
+        return
+    if "--host" in args:
+        WidgetHost()
+        Gtk.main()
+        return
+
     apply_gtk_theme()
-    win = WidgetsWindow()
+    win = WidgetGalleryWindow()
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     Gtk.main()

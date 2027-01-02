@@ -519,8 +519,20 @@ class SanOSShell:
         self._update_clock()
         self._update_tray_status()
 
-        if self.cfg.get("sounds_enabled", True):
-            GLib.timeout_add(400, lambda: (play_sound("startup"), False)[1])
+        GLib.timeout_add(300, self._launch_startup_experience)
+
+    def _launch_startup_experience(self) -> bool:
+        try:
+            import sanos_widgets_core as _wc
+            if _wc.load_widgets_state().get("visible", True) and shutil.which("sanos-widgets"):
+                launch_app("sanos-widgets --host")
+        except Exception:
+            pass
+        if shutil.which("sanos-welcome-anim"):
+            launch_app("sanos-welcome-anim")
+        elif self.cfg.get("sounds_enabled", True) and self.cfg.get("startup_sound_enabled", True):
+            play_sound("startup")
+        return False
 
     def _is_macos_layout(self) -> bool:
         if self.force_classic:
@@ -1076,6 +1088,11 @@ class SanOSShell:
                 ("Display Settings", lambda: launch_app("sanos-settings display")),
                 ("Personalization", lambda: launch_app("sanos-settings personalization")),
                 ("Dock Preferences", lambda: launch_app("sanos-settings dock")),
+                (None, None),
+                ("Add Widgets", lambda: launch_app("sanos-widgets --gallery")),
+                ("Hide Widgets", lambda: launch_app("sanos-widgets --hide")),
+                ("Show Widgets", lambda: launch_app("sanos-widgets --show")),
+                ("Widget Settings", lambda: launch_app("sanos-widgets --settings")),
             ]
             for label, cb in entries:
                 if label is None:

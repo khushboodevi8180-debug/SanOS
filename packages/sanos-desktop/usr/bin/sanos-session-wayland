@@ -4,9 +4,28 @@ export XDG_CURRENT_DESKTOP=SanOS:wlroots
 export XDG_SESSION_TYPE=wayland
 export XDG_SESSION_DESKTOP=sanos-wayland
 export GDK_BACKEND=wayland,x11
-export QT_QPA_PLATFORM=wayland;xcb
+export QT_QPA_PLATFORM="wayland;xcb"
 export MOZ_ENABLE_WAYLAND=1
 export GTK_THEME=SanOS-Dark
+
+# On software-rendered VMs (QEMU virtio-vga without virgl, Bochs, QXL, VirtualBox, VMware),
+# wlroots' kms_swrast/llvmpipe fallback can SIGSEGV under Mesa 25 (exit 139), bouncing LightDM
+# back to the greeter. Use pixman + software cursors automatically inside VMs; bare-metal GPUs
+# keep hardware-accelerated GLES2. Respect explicit user overrides via WLR_RENDERER.
+if [ -z "${WLR_RENDERER:-}" ]; then
+    if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q; then
+        for v in /sys/class/drm/card*/device/vendor; do
+            [ -r "$v" ] || continue
+            case "$(cat "$v" 2>/dev/null)" in
+                0x1af4|0x1234|0x1b36|0x80ee|0x15ad)
+                    export WLR_RENDERER=pixman
+                    export WLR_NO_HARDWARE_CURSORS=1
+                    break
+                    ;;
+            esac
+        done
+    fi
+fi
 
 mkdir -p "$HOME/.config/labwc" "$HOME/.config/sanos" "$HOME/Desktop" "$HOME/Documents" \
          "$HOME/Downloads" "$HOME/Pictures/Screenshots" "$HOME/Music" "$HOME/Videos"
